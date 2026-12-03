@@ -107,13 +107,16 @@ _DTLS = {20: "ccs", 21: "alert", 22: "hs", 23: "data"}
 
 def _kind(data) -> str:
     """What a datagram on the link is, by its first bytes (RFC 7983): STUN, DTLS record type, RTCP type
-    or RTP. DTLS "data" carries the SCTP data channel; an "alert" means one side is closing DTLS."""
+    or RTP. DTLS "data" (or "dtls13-data" once DTLS 1.3 is in use) carries the SCTP data channel; an
+    "alert" means one side is closing DTLS."""
     if not data:
         return "empty"
     b = data[0]
     if b < 4:
         return "stun"
-    if 20 <= b <= 63:
+    if 32 <= b <= 63:
+        return "dtls13-data"   # a DTLS 1.3 encrypted record (unified header, RFC 9147 section 4)
+    if 20 <= b <= 31:
         return "dtls-" + _DTLS.get(b, "other")
     if 128 <= b <= 191:
         pt = data[1] if len(data) > 1 else 0
@@ -431,8 +434,8 @@ async def _query_consent_keep(self) -> None:
         await asyncio.sleep(aioice.ice.CONSENT_INTERVAL * (0.8 + 0.4 * secrets.randbelow(1000) / 1000))
         for pair in list(self._nominated.values()):
             try:
-                await pair.protocol.request(self.build_request(pair, nominate=False), pair.remote_addr,
-                                            integrity_key=self.remote_password.encode("utf8"), retransmissions=0)
+                # aioice 0.15's own consent request: not retransmitted, and counted in the pair's statistics.
+                await self._pair_request(pair, self.build_request(pair, nominate=False), consent=True)
                 if failures >= CONSENT_LOG_AFTER:
                     LOG.info("sdfetch: the camera answers ICE consent checks again")
                 failures = 0

@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- aiortc 1.17.1 and aioice 0.15.1, upgraded together, and the cryptography and pyOpenSSL pins are gone
+  (0.4.4-dev.7). aiortc 1.17.1 fixes the DTLS 1.3 handshake that cryptography 51 broke, so the image now builds
+  with cryptography 51 and pyOpenSSL 26.5. aioice 0.15 hands each nominated pair's packets to a new statistics
+  hook; the SD link's patches (consent checks kept open, link counters, delayed acknowledgements, receive
+  window, LAN-only candidates) still apply, and the consent checks now go through aioice's own request so its
+  pair statistics stay right. DTLS 1.3 records show as `dtls13-data` in the link statistics. aiortc 1.17 also
+  checks the camera's SCTP acknowledgements more strictly (one that acknowledges data never sent now ends the
+  association), sends DTLS in datagrams of at most 1200 bytes, and drops data chunks more than 65535 ahead.
+  In CI and local tests an 8 MB transfer through NAT worked against both the old and the new DTLS stacks.
+  Not yet proven on the camera.
 - cryptography and pyOpenSSL are pinned to 50.0.2 and 26.4.0 (0.4.4-dev.6). cryptography 51 came out on
   2 December with OpenSSL 4.1, which offers DTLS 1.3, and aiortc 1.16 can't finish a DTLS handshake as the
   client with it: the CI check of the SD link through NAT failed with no data-channel reply. The bridge is the
