@@ -523,3 +523,88 @@ def test_run_reports_sessions_blocks_and_retries(monkeypatch):
     monkeypatch.setattr(sdfetch, "_Tunnel", _listing_tunnel([None, None], gets, sessions))
     asyncio.run(sdfetch._run(None, "S", [("va", 1000)], None, 30, logging.getLogger("t"), info))
     assert info["error"] == "listing unanswered"
+
+
+def _chunk_tunnel(data, cut=None, honour=True, past_end="416"):
+    """A tunnel whose camera answers closed ranges (or ignores them), optionally stalling after `cut` bytes
+    of the first answer. past_end: what a range past the end gets ("416" or "empty")."""
+    t = tunnel()
+    sent = []
+
+    def send_http(method, path, headers=None, body=""):
+        lo, hi = [h for h in headers if h.startswith("Range:")][0].split("=")[1].split("-")
+        sent.append((int(lo), int(hi)))
+        return len(sent)
+
+    async def wait(sid, timeout, label=None, stall_s=None):
+        lo, hi = sent[sid - 1] if honour else (0, len(data) - 1)
+        if lo >= len(data):
+            if past_end == "416":
+                return {"status": b'{"httpCode":416,"contentLength":0}', "body": bytearray(), "end": True}
+            return {"status": b'{"httpCode":206,"contentLength":0}', "body": bytearray(), "end": True}
+        part = data[lo:hi + 1]
+        body = part[:cut] if (cut and sid == 1 and stall_s is not None) else part
+        return {"status": ('{"httpCode":206,"contentLength":%d}' % len(part)).encode(), "body": bytearray(body),
+                "end": False}
+
+    t._send_http, t._wait = send_http, wait
+    return t, sent
+
+
+def test_chunked_fetch_asks_for_closed_ranges_until_a_short_one():
+    import asyncio
+    data = bytes(range(256)) * 10          # 2560 bytes
+    sdfetch.CHUNK_KB[0] = 1
+    try:
+        t, sent = _chunk_tunnel(data)
+        assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        assert sent == [(0, 1023), (1024, 2047), (2048, 3071)]
+    finally:
+        sdfetch.CHUNK_KB[0] = 0
+
+
+def test_chunked_fetch_ends_past_the_end_of_a_whole_number_of_chunks():
+    import asyncio
+    data = b"y" * 2048
+    sdfetch.CHUNK_KB[0] = 1
+    try:
+        for past_end in ("416", "empty"):
+            t, sent = _chunk_tunnel(data, past_end=past_end)
+            assert asyncio.run(t.fetch("c.mp4", 30)) == data
+            assert sent == [(0, 1023), (1024, 2047), (2048, 3071)]
+    finally:
+        sdfetch.CHUNK_KB[0] = 0
+
+
+def test_chunked_fetch_resumes_a_stalled_range():
+    import asyncio
+    data = bytes(range(256)) * 6           # 1536 bytes
+    sdfetch.CHUNK_KB[0] = 1
+    try:
+        t, sent = _chunk_tunnel(data, cut=300)
+        assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        assert sent[:2] == [(0, 1023), (300, 1323)]
+    finally:
+        sdfetch.CHUNK_KB[0] = 0
+
+
+def test_chunked_fetch_takes_the_whole_file_when_the_range_is_ignored():
+    import asyncio
+    data = b"z" * 3000
+    sdfetch.CHUNK_KB[0] = 1
+    try:
+        t, sent = _chunk_tunnel(data, honour=False)
+        assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        assert len(sent) == 1
+    finally:
+        sdfetch.CHUNK_KB[0] = 0
+
+
+def test_chunk_option_is_clamped_and_zero_turns_it_off():
+    import bridge
+    bridge.sd_tuning({"sd_chunk_kb": 10})
+    assert sdfetch.CHUNK_KB[0] == 64
+    bridge.sd_tuning({"sd_chunk_kb": 0})
+    assert sdfetch.CHUNK_KB[0] == 0
+    bridge.sd_tuning({"sd_chunk_kb": "junk"})
+    assert sdfetch.CHUNK_KB[0] == 0

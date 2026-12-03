@@ -472,6 +472,7 @@ STALL_NOTE_S = 3         # note once when no data has arrived for this long
 UNACKED_GIVE_UP_S = 20   # the camera took the link but stopped acknowledging our messages
 RESUME_AFTER_S = 6       # a clip that gets nothing new for this long is asked for again from where it stopped
 RESUMES = 3              # at most this many times per clip
+CHUNK_KB = [0]           # sd_chunk_kb: ask for each clip in closed byte ranges of this size (0: the whole file)
 NUDGE_AFTER_S = 2        # a clip that gets nothing new for this long gets a fresh acknowledgement from us
 SILENT_GIVE_UP_S = 12    # the camera sent nothing at all (no data, checks or RTCP) for this long: it left
 SEND_AUDIO = [True]      # sd_send_audio: send the camera a silent audio stream (off broke the listing in dev.17)
@@ -990,6 +991,8 @@ class _Tunnel:
         path = path or f"/dc/video/mp4/{name}?sn={self.serial}"
         self.log.debug("sdfetch: GET %s", _shape(path, self.serial))
         deadline = time.time() + timeout
+        if CHUNK_KB[0]:
+            return await self._fetch_chunks(name, path, deadline, int(CHUNK_KB[0]) * 1024)
         body, total, tries = bytearray(), 0, 0
         while True:
             start = len(body)
@@ -1025,6 +1028,67 @@ class _Tunnel:
             tries += 1
             self.log.info("sdfetch: %s: stalled at %d of %d kB; asking again from there (try %d of %d): %s", name,
                           len(body) // 1024, total // 1024, tries, RESUMES, net_stats(self.pc))
+
+    async def _fetch_chunks(self, name: str, path: str, deadline: float, chunk: int) -> bytes | None:
+        """GET one clip as a run of closed byte ranges of `chunk` bytes (sd_chunk_kb). The camera's stalls
+        have hit single long transfers a few MB in; smaller requests each finish before that. The file ends at
+        the first range that comes back short or empty, or with an HTTP error past the end. A camera that
+        ignores the range and sends the whole file is taken as it is. A range that stalls part-way is asked
+        for again from the byte it stopped at, up to RESUMES times per clip."""
+        body, tries, requests = bytearray(), 0, 0
+        while True:
+            start = len(body)
+            end = start + chunk - 1
+            requests += 1
+            gid = self._send_http("GET", path,
+                                  headers=["Accept:*/*", "Connection:close", "Host:127.0.0.1:15000",
+                                           "Icy-MetaData:1", f"Range:bytes={start}-{end}"])
+            d = await self._wait(gid, max(5.0, deadline - time.time()), label=name,
+                                 stall_s=RESUME_AFTER_S if tries < RESUMES else None)
+            if not d or not d["status"]:
+                self.log.info("sdfetch: %s: the camera didn't answer the range from byte %d", name, start)
+                return None
+            code = _http_code(d)
+            dl = self._declared(d)
+            if start and (code >= 400 or dl == 0):
+                # Asked past the end (the file was a whole number of chunks long).
+                self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, start // 1024, requests)
+                return bytes(body)
+            got = bytes(d["body"][:dl] if dl else d["body"])
+            if dl > chunk:
+                if start == 0 and len(got) >= dl:
+                    self.log.info("sdfetch: %s: the camera ignored the range and sent the whole file", name)
+                    return got
+                self.log.info("sdfetch: %s: the camera ignored the range (%d bytes for a %d-byte range); "
+                              "giving up", name, dl, chunk)
+                return None
+            body += got
+            if dl and len(got) >= dl:
+                if dl < chunk:
+                    if tries:
+                        self.log.info("sdfetch: %s: complete after %d retr%s", name, tries,
+                                      "y" if tries == 1 else "ies")
+                    self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, len(body) // 1024, requests)
+                    return bytes(body)
+                if self.stalled or (self.done is not None and self.done.is_set()) or time.time() >= deadline:
+                    return None
+                continue   # a full range: ask for the next one
+            # The range stalled part-way (or came without a length).
+            if (not dl or self.stalled or (self.done is not None and self.done.is_set()) or tries >= RESUMES
+                    or time.time() >= deadline):
+                return None
+            tries += 1
+            self.log.info("sdfetch: %s: range stalled at %d kB; asking again from there (try %d of %d): %s", name,
+                          len(body) // 1024, tries, RESUMES, net_stats(self.pc))
+
+
+def _http_code(d) -> int:
+    """The HTTP status the camera put in a response's status frame (0 when it gave none)."""
+    try:
+        return int(json.loads(d["status"].decode()).get("httpCode") or 0) if d and d["status"] else 0
+    except (ValueError, AttributeError):
+        return 0
+
 
 def _match(seg: list[dict], vts: float) -> dict | None:
     cover = [s for s in seg if s.get("timestamp") and s["timestamp"] - 5 <= vts <= s["timestamp"] + (s["period"] or 20) + 2]
