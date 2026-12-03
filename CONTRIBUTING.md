@@ -68,7 +68,7 @@ If another pull request lands first, the maintainer may adjust the number when m
 - **How it gets merged.** Your pull request is merged as a single commit under the maintainer's name, with a
   message like "Based on #123 by @you", and you're credited there. Your own commit messages and trailers
   aren't kept.
-- **No AI attribution.** Using AI tools is fine, but remove `Co-Authored-By` trailers for AI tools and
+- **No AI attribution.** Using AI tools is fine, but remove AI co-author trailers and
   "Generated with" lines. They can't be merged. You're responsible for every line you submit.
 
 ## Code of conduct

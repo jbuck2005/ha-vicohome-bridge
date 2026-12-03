@@ -15,4 +15,4 @@
 - [ ] New file paths or programs are added to `vicohome_mqtt/apparmor.txt`
 - [ ] Tests, docs and logs use made-up data only: no real serials, clip or trace ids, IPs, emails or tokens
 - [ ] The Vicohome password, API token and MQTT credentials are never logged
-- [ ] No AI attribution (`Co-Authored-By` trailers, "Generated with" lines)
+- [ ] No AI co-author trailers or tool credits ("Generated with" lines)
