@@ -5,6 +5,12 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-03: Upgrade aiortc and aioice together (0.4.4-dev.7, PR #59)
+
+- What: I moved to aiortc 1.17.1 + aioice 0.15.1 in one step and dropped the cryptography/pyOpenSSL pins from dev.6 (aiortc 1.17.1 fixes the DTLS 1.3 handshake). sdfetch's consent override now uses aioice's own request so pair stats stay right; DTLS 1.3 records show as dtls13-data. Supersedes Dependabot #55 and #56.
+- Status: unit tests, fake-cloud e2e and the NAT 8 MB link check pass (against old and new DTLS stacks). AppArmor enforcement only checked in CI. Landed on edge mid-soak on purpose, so today's full-day test runs with it.
+- Next: a full camera day on dev.7 before any release. Watch the SD card runs sensor; if the card link gets worse than dev.6, revert this one commit.
+
 ## 2026-12-03: AppArmor NAT check (0.4.4-dev.6, PR #58)
 
 - CI broke because cryptography 51 (DTLS 1.3) breaks aiortc 1.16's DTLS client. I pinned cryptography 50.0.2 and pyOpenSSL 26.4.0 (0.4.4-dev.6).
