@@ -5,7 +5,7 @@ tzdata==2026.6
 # glibc base below; aiortc pulls av, pylibsrtp, cryptography, aioice, cffi, etc.
 aiortc==1.16.0
 # Pinned: sdfetch patches aioice internals (consent checks, STUN counters). Move only after a day on the camera.
-aioice==0.14.0
+aioice==0.15.1
 # Pinned: cryptography 51 (OpenSSL 4.1) offers DTLS 1.3, and aiortc 1.16's DTLS client can't finish that
 # handshake (fixed in aiortc 1.17.1, which needs aioice 0.15). pyOpenSSL 26.5 needs cryptography 51.
 cryptography==50.0.2
