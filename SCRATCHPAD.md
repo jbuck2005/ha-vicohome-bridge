@@ -5,6 +5,12 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-03: AppArmor NAT check (0.4.4-dev.6, PR #58)
+
+- CI broke because cryptography 51 (DTLS 1.3) breaks aiortc 1.16's DTLS client. I pinned cryptography 50.0.2 and pyOpenSSL 26.4.0 (0.4.4-dev.6).
+- The real camera link wasn't broken yet (the bridge is the DTLS server), but a fresh image build would have pulled cryptography 51 untested.
+- Next: aiortc 1.17.1 fixes it properly but needs aioice 0.15, which stays held back.
+
 ## 2026-11-27: SD clips today sensor (0.4.4-dev.5, PR #54)
 
 - I added `sensor.<cam>_sd_clips_today`. It counts card runs, clips asked for and pulled, and why each run fell short, per day for 14 days, and the counts survive restarts. It holds counts only. It's a measuring tool, because the HA log only keeps about an hour.
