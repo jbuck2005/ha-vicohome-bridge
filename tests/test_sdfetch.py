@@ -105,9 +105,11 @@ def test_unanswered_consent_checks_keep_the_link_open(monkeypatch):
 
     class Pair:
         protocol, remote_addr = Proto(), ("192.0.2.9", 9)
+        stats = type("S", (), {"consent_requests_sent": 0})()
 
     class Conn:
         _nominated = {1: Pair()}
+        _pair_request = aioice.ice.Connection._pair_request   # aioice's own, as the real connection has
         remote_password = "pw"
         closed = False
 
@@ -128,6 +130,7 @@ def test_unanswered_consent_checks_keep_the_link_open(monkeypatch):
 
     asyncio.run(run())
     assert not Conn.closed
+    assert Pair.stats.consent_requests_sent >= 3 * sdfetch.CONSENT_LOG_AFTER   # counted as consent checks
 
 
 def test_clip_path_prefers_the_cameras_own_local_url():
@@ -188,7 +191,8 @@ def test_link_statistics_count_both_directions_without_addresses():
     sdfetch.net_reset()
     p = sdfetch.aioice.ice.StunProtocol.__new__(sdfetch.aioice.ice.StunProtocol)
     p.receiver = type("R", (), {"data_received": lambda self, d, c: None,
-                                 "is_paired": lambda self, p, a: True})()
+                                 "is_paired": lambda self, p, a: True,
+                                 "pair_data_received": lambda self, p, a, n: None})()
     p.local_candidate = type("C", (), {"component": 1})()
     t = Transport()
     sdfetch._sp_cm_count(p, t)
@@ -254,6 +258,7 @@ def test_nat_address_round_trips_through_the_data_file(tmp_path, monkeypatch):
 def test_link_datagram_kinds():
     assert sdfetch._kind(b"\x00\x01" + b"\x00" * 18) == "stun"
     assert sdfetch._kind(b"\x17\xfe\xfd") == "dtls-data" and sdfetch._kind(b"\x15\xfe\xfd") == "dtls-alert"
+    assert sdfetch._kind(b"\x2c\x00\x01") == "dtls13-data"   # DTLS 1.3 unified header
     assert sdfetch._kind(bytes([0x81, 205]) + b"\x00" * 10) == "rtcp-nack"
     assert sdfetch._kind(bytes([0x80, 96]) + b"\x00" * 10) == "rtp"
     assert sdfetch._kind(b"") == "empty" and sdfetch._kind(b"\xff") == "other"
