@@ -525,9 +525,10 @@ def test_run_reports_sessions_blocks_and_retries(monkeypatch):
     assert info["error"] == "listing unanswered"
 
 
-def _chunk_tunnel(data, cut=None, honour=True, past_end="416"):
-    """A tunnel whose camera answers closed ranges (or ignores them), optionally stalling after `cut` bytes
-    of the first answer. past_end: what a range past the end gets ("416" or "empty")."""
+def _chunk_tunnel(data, cut=None, honour=True, past_end="416", declares="file"):
+    """A tunnel whose camera answers closed ranges, optionally stalling after `cut` bytes of the first answer.
+    declares: "file" (what the real camera does: the whole file's length whatever the range) or "range"
+    (plain HTTP: the range's own length). past_end: what a range past the end gets ("416" or "empty")."""
     t = tunnel()
     sent = []
 
@@ -536,7 +537,7 @@ def _chunk_tunnel(data, cut=None, honour=True, past_end="416"):
         sent.append((int(lo), int(hi)))
         return len(sent)
 
-    async def wait(sid, timeout, label=None, stall_s=None):
+    async def wait(sid, timeout, label=None, stall_s=None, want=None):
         lo, hi = sent[sid - 1] if honour else (0, len(data) - 1)
         if lo >= len(data):
             if past_end == "416":
@@ -544,33 +545,37 @@ def _chunk_tunnel(data, cut=None, honour=True, past_end="416"):
             return {"status": b'{"httpCode":206,"contentLength":0}', "body": bytearray(), "end": True}
         part = data[lo:hi + 1]
         body = part[:cut] if (cut and sid == 1 and stall_s is not None) else part
-        return {"status": ('{"httpCode":206,"contentLength":%d}' % len(part)).encode(), "body": bytearray(body),
+        length = len(data) if declares == "file" else len(part)
+        return {"status": ('{"httpCode":206,"contentLength":%d}' % length).encode(), "body": bytearray(body),
                 "end": False}
 
     t._send_http, t._wait = send_http, wait
     return t, sent
 
 
-def test_chunked_fetch_asks_for_closed_ranges_until_a_short_one():
+def test_chunked_fetch_with_the_camera_declaring_the_whole_file():
     import asyncio
     data = bytes(range(256)) * 10          # 2560 bytes
     sdfetch.CHUNK_KB[0] = 1
     try:
         t, sent = _chunk_tunnel(data)
         assert asyncio.run(t.fetch("c.mp4", 30)) == data
-        assert sent == [(0, 1023), (1024, 2047), (2048, 3071)]
+        assert sent == [(0, 1023), (1024, 2047), (2048, 2559)]   # the last range stops at the file's end
     finally:
         sdfetch.CHUNK_KB[0] = 0
 
 
-def test_chunked_fetch_ends_past_the_end_of_a_whole_number_of_chunks():
+def test_chunked_fetch_with_plain_http_range_lengths():
     import asyncio
-    data = b"y" * 2048
+    data = bytes(range(256)) * 10
     sdfetch.CHUNK_KB[0] = 1
     try:
-        for past_end in ("416", "empty"):
-            t, sent = _chunk_tunnel(data, past_end=past_end)
-            assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        t, sent = _chunk_tunnel(data, declares="range")
+        assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        assert sent == [(0, 1023), (1024, 2047), (2048, 3071)]
+        for past_end in ("416", "empty"):             # a whole number of ranges ends one request past the end
+            t, sent = _chunk_tunnel(b"y" * 2048, declares="range", past_end=past_end)
+            assert asyncio.run(t.fetch("c.mp4", 30)) == b"y" * 2048
             assert sent == [(0, 1023), (1024, 2047), (2048, 3071)]
     finally:
         sdfetch.CHUNK_KB[0] = 0
@@ -583,7 +588,7 @@ def test_chunked_fetch_resumes_a_stalled_range():
     try:
         t, sent = _chunk_tunnel(data, cut=300)
         assert asyncio.run(t.fetch("c.mp4", 30)) == data
-        assert sent[:2] == [(0, 1023), (300, 1323)]
+        assert sent == [(0, 1023), (300, 1323), (1324, 1535)]
     finally:
         sdfetch.CHUNK_KB[0] = 0
 
@@ -598,6 +603,14 @@ def test_chunked_fetch_takes_the_whole_file_when_the_range_is_ignored():
         assert len(sent) == 1
     finally:
         sdfetch.CHUNK_KB[0] = 0
+
+
+def test_wait_returns_once_the_wanted_bytes_are_in():
+    import asyncio
+    t = tunnel()
+    t.rx = [frame(0x12, 7, 0, b'{"httpCode":206,"contentLength":5000}'), frame(0x16, 7, 1, b"a" * 1024)]
+    d = asyncio.run(t._wait(7, 2, want=1024))
+    assert len(d["body"]) == 1024
 
 
 def test_chunk_option_is_clamped_and_zero_turns_it_off():
