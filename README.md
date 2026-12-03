@@ -57,6 +57,12 @@ What was looked at to get there (November 2026):
   as the camera ending the session (fixed in 0.4.3-dev.21). With both fixed, real cameras hand over full clips
   through the NAT.
 
+## Contributing
+
+Help is welcome, and so are reports from other Vicohome cameras. See [CONTRIBUTING.md](CONTRIBUTING.md) for how
+to run the tests and send a pull request (into `edge`), and [SECURITY.md](SECURITY.md) to report a security
+problem privately.
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
