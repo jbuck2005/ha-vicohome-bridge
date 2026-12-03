@@ -1,0 +1,52 @@
+name: Bug report
+description: Something doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! **This issue is public.** Before you post, remove camera serials, clip and trace
+        ids, IP addresses, hostnames, emails, tokens and passwords from everything you paste. Replace them with
+        placeholders like `SERIAL` or `192.0.2.10`.
+        A security problem goes through the Security tab instead (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: "What you expected, and what happened instead."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      placeholder: "1. ...\n2. ...\n3. ..."
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "From the add-on's Info tab, for example 0.4.3 or 0.4.4-dev.5."
+    validations:
+      required: true
+  - type: input
+    id: camera
+    attributes:
+      label: Camera model
+      placeholder: CG625
+  - type: input
+    id: ha
+    attributes:
+      label: Home Assistant version
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (redacted)
+      description: "The lines around the error, from the add-on's Log tab. Never paste the output of `ha addons info`: it shows your password."
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed serials, ids, IP addresses, emails, tokens and passwords from what I pasted.
+          required: true
