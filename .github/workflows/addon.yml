@@ -96,7 +96,8 @@ jobs:
           sudo iptables -I FORWARD -o veth-lan -j ACCEPT
           sudo iptables -I FORWARD -i veth-lan -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
           python3 -m venv "$RUNNER_TEMP/cam-venv"
-          "$RUNNER_TEMP/cam-venv/bin/pip" install -q "$(grep -E '^aiortc==' vicohome_mqtt/requirements.txt)"
+          # The add-on's aiortc and the TLS libraries it is pinned to, so a new release can't break the camera's side.
+          "$RUNNER_TEMP/cam-venv/bin/pip" install -q $(grep -E '^(aiortc|cryptography|pyopenssl)==' vicohome_mqtt/requirements.txt)
       - name: Run the add-on's mounts and checks under the profile
         run: |
           mkdir -p "$RUNNER_TEMP"/{data/ice,data/ice-loss,media,ha/www}
