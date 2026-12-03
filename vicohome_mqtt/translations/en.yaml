@@ -50,6 +50,12 @@ configuration:
       Troubleshooting. How much of an SD clip the camera may send before it waits for the bridge's
       acknowledgements (64-4096, default 1024). A smaller value such as 128 sends the clip in smaller
       bursts. Leave it at 1024 unless SD clips stall.
+  sd_chunk_kb:
+    name: SD request size (kB)
+    description: >-
+      Troubleshooting. 0 (default) asks the camera for each SD clip in one request. A size such as 512 asks
+      for it in byte ranges of that size, one after another (64-4096 kB), which may get past stalls that hit
+      long transfers part-way.
   sd_nat_candidate:
     name: SD link through NAT
     description: >-

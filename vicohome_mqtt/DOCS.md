@@ -39,6 +39,7 @@ over MQTT (with discovery). Needs the Mosquitto broker add-on and the MQTT integ
 | `clip_source` | cloud_first | `cloud_first`: cloud, falling back to the SD card when a cloud clip is incomplete. `sd_only`: from the SD card, with the cloud clip as a stand-in until the card's clip arrives. `cloud_only`: never use the card. |
 | `sd_fetch_hours` | 1 | How often the camera may be woken to pull SD clips (1-24 h). Higher = fewer wakes, longer battery life, later SD clips. No effect with `cloud_only`. |
 | `sd_rx_window_kb` | 1024 | Troubleshooting (64-4096). How much of an SD clip the camera may send before it waits for the bridge's acknowledgements (default 1024 kB). A smaller value, such as 128, sends the clip in smaller bursts. |
+| `sd_chunk_kb` | 0 | Troubleshooting. 0: each SD clip in one request. 64-4096: ask for the clip in byte ranges of this many kB, one after another, which may get past stalls that hit long transfers part-way. |
 | `sd_nat_candidate` | on | Troubleshooting. Without host networking, offer the camera the LAN address it saw us at last time (learnt automatically and kept in the add-on's `/data`), instead of the add-on network's private address. |
 | `sd_send_audio` | on | Troubleshooting. On: the SD card link sends the camera a silent audio stream. Off: it offers two-way audio like the phone app but sends nothing. |
 | `sd_delayed_ack` | on | Troubleshooting. On: the SD card link acknowledges every second packet or after 200 ms, like the phone app. Off: one acknowledgement per packet. |

@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- New troubleshooting option `sd_chunk_kb` (0.4.4-dev.8), off by default. With a size such as 512, the SD link
+  asks for each clip in closed byte ranges of that size, one after another, instead of the whole file in one
+  request. On the camera the card link's stalls hit single long transfers, usually 2 to 4 MB in, so smaller
+  requests may each finish before one sets in. The file ends at the first range that comes back short or empty
+  (or with an HTTP error past the end); a camera that ignores the range and sends the whole file is taken as it
+  is; a range that stalls part-way is asked for again from where it stopped, as before. The log says how many
+  range requests each clip took. Not yet proven on the camera.
 - aiortc 1.17.1 and aioice 0.15.1, upgraded together, and the cryptography and pyOpenSSL pins are gone
   (0.4.4-dev.7). aiortc 1.17.1 fixes the DTLS 1.3 handshake that cryptography 51 broke, so the image now builds
   with cryptography 51 and pyOpenSSL 26.5. aioice 0.15 hands each nominated pair's packets to a new statistics
