@@ -631,7 +631,8 @@ class _Tunnel:
         except ValueError:
             return 0
 
-    async def _wait(self, sid: int, timeout: float, label: str | None = None, stall_s: float | None = None):
+    async def _wait(self, sid: int, timeout: float, label: str | None = None, stall_s: float | None = None,
+                    want: int | None = None):
         t0 = time.time()
         next_note = t0 + 10
         next_stats = t0 + STATS_EVERY_S
@@ -654,7 +655,8 @@ class _Tunnel:
                 if time.time() >= next_stats:
                     next_stats += STATS_EVERY_S
                     self.log.info("sdfetch link: %s", net_stats(self.pc))
-            if d and (d["end"] or (self._declared(d) and len(d["body"]) >= self._declared(d))):
+            if d and (d["end"] or (self._declared(d) and len(d["body"]) >= self._declared(d))
+                      or (want and len(d["body"]) >= want)):
                 return d
             if self.done is not None and self.done.is_set():
                 break   # the camera ended the session or ICE failed; nothing more will arrive
@@ -1031,55 +1033,66 @@ class _Tunnel:
 
     async def _fetch_chunks(self, name: str, path: str, deadline: float, chunk: int) -> bytes | None:
         """GET one clip as a run of closed byte ranges of `chunk` bytes (sd_chunk_kb). The camera's stalls
-        have hit single long transfers a few MB in; smaller requests each finish before that. The file ends at
-        the first range that comes back short or empty, or with an HTTP error past the end. A camera that
-        ignores the range and sends the whole file is taken as it is. A range that stalls part-way is asked
-        for again from the byte it stopped at, up to RESUMES times per clip."""
-        body, tries, requests = bytearray(), 0, 0
+        have hit single long transfers a few MB in; smaller requests each finish before that.
+
+        Seen on the camera: it honours a closed range in the bytes it sends, but its status frame still
+        declares the whole file's length. So the first answer gives the file size, and each range counts as
+        done once its own bytes are in, not when the declared length is reached. A range that stalls part-way
+        is asked for again from the byte it stopped at, up to RESUMES times per clip. If the camera sends
+        more than was asked for, the file is taken whole from the first answer."""
+        body, tries, requests, total = bytearray(), 0, 0, 0
         while True:
             start = len(body)
             end = start + chunk - 1
+            if total:
+                end = min(end, total - 1)
+            want = end - start + 1
             requests += 1
             gid = self._send_http("GET", path,
                                   headers=["Accept:*/*", "Connection:close", "Host:127.0.0.1:15000",
                                            "Icy-MetaData:1", f"Range:bytes={start}-{end}"])
             d = await self._wait(gid, max(5.0, deadline - time.time()), label=name,
-                                 stall_s=RESUME_AFTER_S if tries < RESUMES else None)
+                                 stall_s=RESUME_AFTER_S if tries < RESUMES else None, want=want)
             if not d or not d["status"]:
                 self.log.info("sdfetch: %s: the camera didn't answer the range from byte %d", name, start)
                 return None
             code = _http_code(d)
             dl = self._declared(d)
-            if start and (code >= 400 or dl == 0):
-                # Asked past the end (the file was a whole number of chunks long).
+            if start and (code >= 400 or (dl == 0 and not d["body"])):
+                # Asked past the end of a file whose size we never learnt.
                 self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, start // 1024, requests)
                 return bytes(body)
-            got = bytes(d["body"][:dl] if dl else d["body"])
-            if dl > chunk:
-                if start == 0 and len(got) >= dl:
+            if not total:
+                # A length that equals the range is plain HTTP (the range's own length): size still unknown.
+                total = dl if (start == 0 and dl != want) else 0
+                if total and requests == 1:
+                    self.log.info("sdfetch: %s: %d kB, asking for it %d kB at a time", name, total // 1024,
+                                  chunk // 1024)
+            got = bytes(d["body"])
+            if start == 0 and total and len(got) >= total:
+                if total > want:
                     self.log.info("sdfetch: %s: the camera ignored the range and sent the whole file", name)
-                    return got
-                self.log.info("sdfetch: %s: the camera ignored the range (%d bytes for a %d-byte range); "
-                              "giving up", name, dl, chunk)
-                return None
+                return got[:total]
+            got = got[:want]
             body += got
-            if dl and len(got) >= dl:
-                if dl < chunk:
-                    if tries:
-                        self.log.info("sdfetch: %s: complete after %d retr%s", name, tries,
-                                      "y" if tries == 1 else "ies")
-                    self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, len(body) // 1024, requests)
-                    return bytes(body)
-                if self.stalled or (self.done is not None and self.done.is_set()) or time.time() >= deadline:
-                    return None
-                continue   # a full range: ask for the next one
-            # The range stalled part-way (or came without a length).
-            if (not dl or self.stalled or (self.done is not None and self.done.is_set()) or tries >= RESUMES
-                    or time.time() >= deadline):
+            if not total and dl and len(got) >= dl and dl < want:
+                self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, len(body) // 1024, requests)
+                return bytes(body)   # no size known and a short answer: that was the end
+            if total and len(body) >= total:
+                if tries:
+                    self.log.info("sdfetch: %s: complete after %d retr%s", name, tries, "y" if tries == 1 else "ies")
+                self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, len(body) // 1024, requests)
+                return bytes(body[:total])
+            if self.stalled or (self.done is not None and self.done.is_set()) or time.time() >= deadline:
+                return None
+            if len(got) >= want:
+                continue   # this range is in: ask for the next one
+            # The range stalled part-way.
+            if tries >= RESUMES:
                 return None
             tries += 1
-            self.log.info("sdfetch: %s: range stalled at %d kB; asking again from there (try %d of %d): %s", name,
-                          len(body) // 1024, tries, RESUMES, net_stats(self.pc))
+            self.log.info("sdfetch: %s: range stalled at %d of %d kB; asking again from there (try %d of %d): %s",
+                          name, len(body) // 1024, total // 1024, tries, RESUMES, net_stats(self.pc))
 
 
 def _http_code(d) -> int:

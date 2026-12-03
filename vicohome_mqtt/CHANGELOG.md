@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Fix: `sd_chunk_kb` got nothing from the camera (0.4.4-dev.9). On the camera, a closed range comes back with
+  just the bytes asked for, but the status frame still declares the whole file's length, so dev.8 took every
+  answer for a camera that ignores ranges and gave up (0 of 2 in the first test). The first answer now gives the
+  file size, each range counts as done once its own bytes are in (no 6 s stall wait between ranges), and the last
+  range stops at the end of the file. Plain HTTP range lengths still work. Not yet proven on the camera.
 - New troubleshooting option `sd_chunk_kb` (0.4.4-dev.8), off by default. With a size such as 512, the SD link
   asks for each clip in closed byte ranges of that size, one after another, instead of the whole file in one
   request. On the camera the card link's stalls hit single long transfers, usually 2 to 4 MB in, so smaller
