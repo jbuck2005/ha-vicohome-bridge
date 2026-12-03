@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- cryptography and pyOpenSSL are pinned to 50.0.2 and 26.4.0 (0.4.4-dev.6). cryptography 51 came out on
+  2 December with OpenSSL 4.1, which offers DTLS 1.3, and aiortc 1.16 can't finish a DTLS handshake as the
+  client with it: the CI check of the SD link through NAT failed with no data-channel reply. The bridge is the
+  DTLS server on the SD link, and in a local test it still connected with cryptography 51, so the add-on
+  wasn't broken yet; the pin keeps a fresh image build on the versions proven on the camera. aiortc 1.17.1
+  fixes this but needs aioice 0.15, which stays held back. The CI camera now uses the same pins.
 - New `sensor.<cam>_sd_clips_today` (0.4.4-dev.5): daily counts of SD card runs, clips asked and pulled, and why
   runs fell short, kept for 14 days across restarts (counts only). The Home Assistant log keeps about an hour,
   too little to judge the card link over a day. Each run also logs a one-line summary. A measuring tool, not
