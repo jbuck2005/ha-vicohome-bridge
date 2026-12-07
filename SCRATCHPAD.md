@@ -5,6 +5,12 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-07: Code scanning alert 1 (path injection in the e2e fake cloud)
+
+- What: the only open alert is CodeQL py/path-injection in `tests/e2e_fake_cloud.py`. The fake cloud's `/seg/` handler built a file path straight from the request path. It's test code that only listens on 127.0.0.1 during CI and never ships in the add-on, so it was never a real risk. I fixed it anyway since it's tiny: the handler now looks segments up in the list ffmpeg wrote and returns 404 for anything else (`../`, encoded `../`, the playlist, unknown names all 404).
+- Status: commit "e2e fake cloud: serve only known HLS segments" on `dev/e2e-segment-allowlist` off edge. `pytest tests` passes (130); checked the handler by hand. Full fake-cloud e2e not run locally (no broker here), CI runs it. No add-on change, so no version bump.
+- Next: PR into edge, squash-merge when green. The alert closes once the fix reaches main at the next release (it was raised on main).
+
 ## 2026-12-03: Upgrade aiortc and aioice together (0.4.4-dev.7, PR #59)
 
 - What: I moved to aiortc 1.17.1 + aioice 0.15.1 in one step and dropped the cryptography/pyOpenSSL pins from dev.6 (aiortc 1.17.1 fixes the DTLS 1.3 handshake). sdfetch's consent override now uses aioice's own request so pair stats stay right; DTLS 1.3 records show as dtls13-data. Supersedes Dependabot #55 and #56.
