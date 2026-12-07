@@ -3,6 +3,18 @@
 Polls the Vicohome cloud for your bird-feeder cameras and publishes them to Home Assistant
 over MQTT (with discovery). Needs the Mosquitto broker add-on and the MQTT integration.
 
+## Supported services
+
+| Service | `provider` | Status | Cameras seen working |
+|---|---|---|---|
+| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder |
+| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); not tested by me yet | Birdnee Harymor feeder (tested by the contributor) |
+
+Birdnee cameras run on the same camera cloud as Vicohome; only the sign-in goes through Birdnee's own account
+service first. Pick the service your account was created in with the `provider` option, and the cloud region
+with `region` (`us` or `eu`). Other cameras on these two services will probably work but haven't been tried. If
+you run one, a report in an issue is very welcome.
+
 ## Setup
 1. Use a **separate account** shared from the main one (the Vicohome and Birdnee apps both let you
    share a camera). Logging in here can sign that account out of the phone app.
