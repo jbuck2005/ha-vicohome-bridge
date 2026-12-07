@@ -4,11 +4,14 @@ Polls the Vicohome cloud for your bird-feeder cameras and publishes them to Home
 over MQTT (with discovery). Needs the Mosquitto broker add-on and the MQTT integration.
 
 ## Setup
-1. Use a **separate Vicohome account** shared from the main one (the Vicohome app lets you
+1. Use a **separate account** shared from the main one (the Vicohome and Birdnee apps both let you
    share a camera). Logging in here can sign that account out of the phone app.
-2. Fill in `email` and `password`, start the add-on, and watch the log for `MQTT connected`
-   and `new event(s) (initial history load)`.
-3. Only run ONE bridge per Vicohome account (stop any other Vicohome add-on).
+2. Choose `provider` (`vicohome` or `birdnee` — match the app your account was created in), fill in
+   `email` and `password`, start the add-on, and watch the log for `MQTT connected` and
+   `new event(s) (initial history load)`.
+3. Only run ONE bridge per camera account (stop any other Vicohome add-on).
+
+This project has no connection with Vicohome or Birdnee.
 
 ## Entities (per camera, e.g. "Bird Cam")
 | Entity | What it is |
@@ -25,8 +28,9 @@ over MQTT (with discovery). Needs the Mosquitto broker add-on and the MQTT integ
 ## Options
 | Option | Default | |
 |---|---|---|
-| `email`, `password` | | The Vicohome account (see Setup). Never logged. |
-| `region` | us | `us` or `eu`: the Vicohome cloud region of the account. |
+| `provider` | vicohome | `vicohome` or `birdnee`: the app the account was created in (`birdnee` is for Birdnee feeder cameras such as the CG625-BD2). |
+| `email`, `password` | | The Vicohome or Birdnee account (see Setup). Never logged. |
+| `region` | us | `us` or `eu`: the cloud region of the account. |
 | `api_base_override` | | Leave empty. Only for testing against another API server. |
 | `poll_interval` | 60 | Seconds between cloud polls (30-3600). |
 | `bootstrap_hours` | 24 | History loaded on the very first start (no events fired for it). |

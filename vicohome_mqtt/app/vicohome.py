@@ -1,10 +1,13 @@
-"""Small client for the Vicohome cloud API (the same endpoints the vico-cli tool uses).
+"""Small client for the Vicohome cloud API (and Birdnee's login wrapper around it).
 
 Nothing in here logs the password or the token.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -21,6 +24,13 @@ API_BASES = {
     "us": "https://api-us.vicohome.io",
     "eu": "https://api-eu.vicoo.tech",
 }
+
+BIRDNEE_API_BASE = "https://api.app.birdnee.com/api"
+# Public request-signing key from the Birdnee mobile client (HMAC-SHA256 over path, timestamp, query and body).
+BIRDNEE_SIGN_KEY = b"05ab2f8409d24f2b8f1366133e0b70ae"
+# Birdnee /v2/regions country ids for its two service regions (US -> server "US", GB -> server "EU").
+BIRDNEE_REGION_IDS = {"us": "235", "eu": "78"}
+DEFAULT_TENANT_ID = "vicoo"
 
 # Hosts that get the API token on a download. Matched on the URL's host name, not anywhere in the URL.
 TOKEN_DOMAINS = ("vicohome.io", "vicoo.tech")
@@ -168,28 +178,60 @@ def parse_device(raw: dict[str, Any]) -> Device | None:
     )
 
 
+def birdnee_signature(path: str, timestamp: int, body: str = "",
+                      query: dict[str, str] | None = None) -> str:
+    """X-Signature header value for a Birdnee API request."""
+    canon = path if path.startswith("/") else "/" + path
+    if canon != "/api" and not canon.startswith("/api/"):
+        canon = "/api" + canon
+    q_str = "&".join(f"{k}={query[k]}" for k in sorted(query)) if query else ""
+    msg = f"{canon}+{timestamp}+{q_str}+{body}".encode()
+    return base64.urlsafe_b64encode(hmac.new(BIRDNEE_SIGN_KEY, msg, hashlib.sha256).digest()).decode("ascii")
+
+
 class VicohomeClient:
     def __init__(self, email: str, password: str, region: str = "us",
                  api_base: str = "", token_file: str = "/data/token.json",
-                 timeout: float = 20.0) -> None:
+                 timeout: float = 20.0, provider: str = "vicohome",
+                 birdnee_base: str = "") -> None:
         self._email = email
         self._password = password
-        self.base = (api_base or API_BASES.get(region, API_BASES["us"])).rstrip("/")
+        self.provider = (provider or "vicohome").strip().lower()
+        if self.provider not in ("vicohome", "birdnee"):
+            raise ValueError(f"unknown provider: {provider!r}")
+        self._region = (region or "us").strip().lower()
+        self._explicit_base = bool(api_base)
+        self.base = (api_base or API_BASES.get(self._region, API_BASES["us"])).rstrip("/")
         self.country = "EU" if ("-eu" in self.base or "vicoo.tech" in self.base) else "US"
+        self.birdnee_base = (birdnee_base or BIRDNEE_API_BASE).rstrip("/")
         self._token_file = token_file
         self._timeout = timeout
+        self._tenant_id = DEFAULT_TENANT_ID
+        self._refresh_a4x = False
         self._session = requests.Session()
         self._session.headers.update({"Accept": "application/json",
                                       "Content-Type": "application/json",
                                       "User-Agent": "ha-vicohome-mqtt"})
         self._token = self._load_token()
 
+    def _set_country(self, country: str) -> None:
+        self.country = "EU" if country.upper() == "EU" else "US"
+        if not self._explicit_base:
+            self.base = API_BASES["eu" if self.country == "EU" else "us"]
+
     # ---- token handling -------------------------------------------------
     def _load_token(self) -> str:
         try:
             with open(self._token_file, encoding="utf-8") as fh:
                 data = json.load(fh)
-            if data.get("email") == self._email and data.get("expires", 0) > time.time():
+            if (data.get("email") == self._email
+                    and data.get("provider", "vicohome") == self.provider
+                    and data.get("region", self._region) == self._region
+                    and data.get("expires", 0) > time.time()):
+                if data.get("tenant_id"):
+                    self._tenant_id = str(data["tenant_id"])
+                if not self._explicit_base and data.get("country") in ("US", "EU"):
+                    self._set_country(data["country"])
                 return data.get("token", "")
         except (OSError, ValueError):
             pass
@@ -199,7 +241,9 @@ class VicohomeClient:
         try:
             tmp = self._token_file + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"email": self._email, "token": self._token,
+                json.dump({"email": self._email, "provider": self.provider,
+                           "region": self._region, "country": self.country,
+                           "tenant_id": self._tenant_id, "token": self._token,
                            "expires": time.time() + 20 * 3600}, fh)
             os.chmod(tmp, 0o600)
             os.replace(tmp, self._token_file)
@@ -232,7 +276,77 @@ class VicohomeClient:
             LOG.debug("Connection dropped (%s), retrying once", err.__class__.__name__)
             return self._session.post(url, timeout=self._timeout, **kwargs)
 
+    def _get_http(self, url: str, **kwargs: Any) -> requests.Response:
+        """GET, retrying once on a fresh connection if the server dropped the old one."""
+        try:
+            return self._session.get(url, timeout=self._timeout, **kwargs)
+        except requests.ConnectionError as err:
+            if isinstance(err, requests.Timeout):
+                raise
+            LOG.debug("Connection dropped (%s), retrying once", err.__class__.__name__)
+            return self._session.get(url, timeout=self._timeout, **kwargs)
+
+    def _birdnee_json(self, method: str, path: str, payload: dict[str, Any],
+                      bearer: str = "") -> dict[str, Any]:
+        body_str = json.dumps(payload, separators=(",", ":"))
+        ts = int(time.time())
+        headers = {
+            "X-Timestamp": str(ts),
+            "X-Signature": birdnee_signature(path, ts, body=body_str),
+        }
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        send = self._post_http if method == "POST" else self._get_http
+        try:
+            resp = send(f"{self.birdnee_base}{path}", data=body_str.encode("utf-8"), headers=headers)
+        except requests.RequestException as err:
+            raise VicohomeError(f"Birdnee {path} failed: {err.__class__.__name__}") from None
+        if resp.status_code in (401, 403):
+            raise AuthError(f"Birdnee {path}: HTTP {resp.status_code}")
+        text = resp.text.lstrip()
+        try:
+            body = resp.json() if text.startswith("{") else None
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise VicohomeError(f"Birdnee {path}: non-JSON response (HTTP {resp.status_code})")
+        if resp.status_code >= 500:
+            raise VicohomeError(f"Birdnee {path}: {body.get('msg', '')} (HTTP {resp.status_code})")
+        code = body.get("code", 0)
+        if code not in (0, None):
+            raise AuthError(f"Birdnee {path} refused: {body.get('msg', '')} (code {code})")
+        return body
+
+    def _login_birdnee(self) -> None:
+        LOG.info("Logging in to Birdnee (%s)", self.birdnee_base)
+        region_id = BIRDNEE_REGION_IDS.get(self._region, BIRDNEE_REGION_IDS["us"])
+        auth_body = self._birdnee_json("POST", "/v1/users/login", {
+            "email": self._email, "password": self._password,
+            "captchaID": "", "captchaToken": "", "regionID": region_id})
+        jwt = str((auth_body.get("data") or {}).get("token") or "").strip()
+        if not jwt:
+            raise AuthError("Birdnee login response had no token")
+
+        a4x_req = {"refresh": "1"} if self._refresh_a4x else {}
+        a4x_body = self._birdnee_json("GET", "/v1/platform/token/a4x", a4x_req, bearer=jwt)
+        self._refresh_a4x = False
+        data = a4x_body.get("data") or {}
+        token = str(data.get("token") or "").strip()
+        if not token:
+            raise AuthError("Birdnee A4x token response had no token")
+        tenant_id = str(data.get("tenantID") or "").strip()
+        if tenant_id:
+            self._tenant_id = tenant_id
+        a4x_region = str(data.get("region") or "").strip().upper()
+        if a4x_region in ("US", "EU"):
+            self._set_country(a4x_region)
+        self._token = token
+        self._save_token()
+
     def login(self) -> None:
+        if self.provider == "birdnee":
+            self._login_birdnee()
+            return
         LOG.info("Logging in to Vicohome (%s)", self.base)
         try:
             resp = self._post_http(f"{self.base}/account/login",
@@ -280,8 +394,11 @@ class VicohomeClient:
         try:
             return self._post_once(path, payload)
         except AuthError:
+            if not self._token:
+                raise
             LOG.info("Token rejected, logging in again")
             self._token = ""
+            self._refresh_a4x = True
             return self._post_once(path, payload)
 
     def events(self, start: float, end: float) -> list[Event]:
@@ -297,7 +414,7 @@ class VicohomeClient:
     def webrtc_ticket(self, serial: str) -> dict:
         """Signalling ticket for a live/SD WebRTC session (what the app's getWebRTCTicket returns)."""
         body = {"app": {"appName": "VicoHome", "appType": "Android", "bundle": "com.smartaddx.vicohome",
-                        "channelId": 1000, "tenantId": "vicoo", "version": 406000877, "versionName": "4.6.0"},
+                        "channelId": 1000, "tenantId": self._tenant_id, "version": 406000877, "versionName": "4.6.0"},
                 "countryNo": self.country, "language": "en", "serialNumber": serial,
                 "supportUnlimitedWebsocket": True, "verifyDormancyStatus": True, "verify4GVIPStatus": True,
                 "needWakeupDevice": False}

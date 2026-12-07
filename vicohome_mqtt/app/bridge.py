@@ -31,7 +31,7 @@ from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seco
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.4-dev.9"
+VERSION = "0.4.4-dev.10"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -89,7 +89,8 @@ def slug(text: str) -> str:
 
 def load_options() -> dict[str, Any]:
     defaults = {
-        "email": "", "password": "", "region": "us", "api_base_override": "",
+        "provider": "vicohome", "email": "", "password": "", "region": "us",
+        "api_base_override": "", "birdnee_base_override": "",
         "poll_interval": 60, "bootstrap_hours": 24, "base_topic": "vicohome_mqtt",
         "discovery_prefix": "homeassistant", "image_source": "keyshot",
         "save_images": True, "media_folder": "vicohome", "retention_days": 30,
@@ -223,7 +224,9 @@ class Bridge:
         self.last_ok: float | None = None
         self.tracker = Tracker(STATE_FILE, self.tz)
         self.api = VicohomeClient(opts["email"], opts["password"], opts["region"],
-                                  opts.get("api_base_override") or "")
+                                  opts.get("api_base_override") or "",
+                                  provider=opts.get("provider") or "vicohome",
+                                  birdnee_base=opts.get("birdnee_base_override") or "")
         # A poll and a clip re-fetch (started from MQTT) never run at the same time.
         self.lock = threading.Lock()
         self.refetch_hours = REFETCH_HOURS_DEFAULT
@@ -1142,7 +1145,7 @@ class Bridge:
             except AuthError as err:
                 failures += 1
                 self.last_error = str(err)
-                LOG.error("Vicohome login problem: %s", err)
+                LOG.error("%s login problem: %s", self.api.provider.capitalize(), err)
                 self.publish_bridge("login error")
                 wait = max(interval, 900)  # don't hammer the login endpoint
             except (VicohomeError, requests.RequestException, ValueError) as err:

@@ -46,6 +46,7 @@ def _fake_bridge(mode, hours, card=True):
 
 def test_clip_source_and_sd_fetch_defaults():
     o = bridge.load_options()
+    assert o["provider"] == "vicohome"
     assert o["clip_source"] == "cloud_first" and o["sd_fetch_hours"] == 1
 
 
