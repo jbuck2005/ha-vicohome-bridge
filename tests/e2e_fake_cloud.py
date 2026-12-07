@@ -28,6 +28,7 @@ CALLS = {"login": 0, "events": 0}
 OLD1_GROWN = threading.Event()
 JPEG = b"\xff\xd8\xff\xe0fakejpeg\xff\xd9"
 HLS_DIR = Path("/tmp/hls")
+SEGMENTS: dict[str, Path] = {}  # segment name -> file; the fake server only serves these
 
 
 def make_hls():
@@ -38,8 +39,9 @@ def make_hls():
                     "-c:v", "libx264", "-g", "20", "-keyint_min", "20", "-sc_threshold", "0",  # a keyframe every 2 s
                     "-c:a", "aac", "-f", "hls", "-hls_time", "2",
                     "-hls_list_size", "0", str(HLS_DIR / "p.m3u8")], check=True)
-    lines = [(f"http://127.0.0.1:8765/seg/{l}?X-Amz-Signature=abc" if l.endswith(".ts") else l)
-             for l in (HLS_DIR / "p.m3u8").read_text().splitlines()]
+    playlist = (HLS_DIR / "p.m3u8").read_text().splitlines()
+    SEGMENTS.update({l: HLS_DIR / l for l in playlist if l.endswith(".ts")})
+    lines = [(f"http://127.0.0.1:8765/seg/{l}?X-Amz-Signature=abc" if l.endswith(".ts") else l) for l in playlist]
     return "\n".join(lines) + "\n"
 
 
@@ -106,7 +108,11 @@ class Fake(BaseHTTPRequestHandler):
             text = first_segment(PLAYLIST) if short else PLAYLIST
             body, ctype = text.encode(), "application/vnd.apple.mpegurl"
         elif path.startswith("/seg/"):
-            body, ctype = (HLS_DIR / path[5:]).read_bytes(), "application/octet-stream"
+            seg = SEGMENTS.get(path[5:])  # never build a path from the request
+            if seg is None:
+                self.send_error(404)
+                return
+            body, ctype = seg.read_bytes(), "application/octet-stream"
         else:
             body, ctype = JPEG, "image/jpeg"
         self.send_response(200)
