@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Docs: a Supported services list in the README and the add-on docs: Vicohome (tested by me) and Birdnee
+  (contributed, not tested by me yet), with the `provider` option for each (0.4.5-dev.1).
+
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the
   CG625-BD2) sign in through Birdnee's account API and exchange that session for an A4x/Vicohome token before

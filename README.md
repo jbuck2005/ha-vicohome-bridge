@@ -8,14 +8,24 @@ visit events, today's visit counts, battery and Wi-Fi. A ground-up Python rewrit
 [KIWIDUDE564/vicohome-bridge-addon](https://github.com/KIWIDUDE564/vicohome-bridge-addon)
 and the API work in [dydx/vico-cli](https://github.com/dydx/vico-cli).
 
-Tested with the Vicohome CG625 bird-feeder camera. Birdnee feeder cameras (such as the CG625-BD2) can sign in
-with `provider: birdnee` since 0.4.4; that login was contributed and hasn't been tested on a real Birdnee
-account by me yet.
+Works with Vicohome and Birdnee accounts: see [Supported services](#supported-services).
 
 - Add-on: [`vicohome_mqtt/`](vicohome_mqtt/) - docs in [`DOCS.md`](vicohome_mqtt/DOCS.md)
 - Example dashboard: [`dashboard/bird_cam.yaml`](dashboard/bird_cam.yaml)
 - Tests: `pytest tests` (unit) and `tests/e2e_fake_cloud.py` (fake cloud + real broker)
 - Brand: [`BRANDING.md`](BRANDING.md), a sibling of un-subscribird
+
+## Supported services
+
+| Service | `provider` | Status | Cameras seen working |
+|---|---|---|---|
+| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder |
+| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); not tested by me yet | Birdnee Harymor feeder (tested by the contributor) |
+
+Birdnee cameras run on the same camera cloud as Vicohome; only the sign-in goes through Birdnee's own account
+service first. Pick the service your account was created in with the `provider` option, and the cloud region
+with `region` (`us` or `eu`). Other cameras on these two services will probably work but haven't been tried. If
+you run one, a report in an issue is very welcome.
 
 ## Install
 [![Open your Home Assistant instance and show the add add-on repository dialog with this repository pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjbuck2005%2Fha-vicohome-bridge)
