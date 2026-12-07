@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.4.4
+- New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the
+  CG625-BD2) sign in through Birdnee's account API and exchange that session for an A4x/Vicohome token before
+  polling devices, visits and clips as usual. Contributed by cbattlegear (#62). Not yet tested on a real
+  Birdnee account by me.
+- Fix: `sd_chunk_kb` got nothing from the camera (0.4.4-dev.9). On the camera, a closed range comes back with
+  just the bytes asked for, but the status frame still declares the whole file's length, so dev.8 took every
+  answer for a camera that ignores ranges and gave up (0 of 2 in the first test). The first answer now gives the
+  file size, each range counts as done once its own bytes are in (no 6 s stall wait between ranges), and the last
+  range stops at the end of the file. Plain HTTP range lengths still work. Not yet proven on the camera.
+- New troubleshooting option `sd_chunk_kb` (0.4.4-dev.8), off by default. With a size such as 512, the SD link
+  asks for each clip in closed byte ranges of that size, one after another, instead of the whole file in one
+  request. On the camera the card link's stalls hit single long transfers, usually 2 to 4 MB in, so smaller
+  requests may each finish before one sets in. The file ends at the first range that comes back short or empty
+  (or with an HTTP error past the end); a camera that ignores the range and sends the whole file is taken as it
+  is; a range that stalls part-way is asked for again from where it stopped, as before. The log says how many
+  range requests each clip took. Not yet proven on the camera.
+- aiortc 1.17.1 and aioice 0.15.1, upgraded together, and the cryptography and pyOpenSSL pins are gone
+  (0.4.4-dev.7). aiortc 1.17.1 fixes the DTLS 1.3 handshake that cryptography 51 broke, so the image now builds
+  with cryptography 51 and pyOpenSSL 26.5. aioice 0.15 hands each nominated pair's packets to a new statistics
+  hook; the SD link's patches (consent checks kept open, link counters, delayed acknowledgements, receive
+  window, LAN-only candidates) still apply, and the consent checks now go through aioice's own request so its
+  pair statistics stay right. DTLS 1.3 records show as `dtls13-data` in the link statistics. aiortc 1.17 also
+  checks the camera's SCTP acknowledgements more strictly (one that acknowledges data never sent now ends the
+  association), sends DTLS in datagrams of at most 1200 bytes, and drops data chunks more than 65535 ahead.
+  In CI and local tests an 8 MB transfer through NAT worked against both the old and the new DTLS stacks.
+  Not yet proven on the camera.
+- cryptography and pyOpenSSL are pinned to 50.0.2 and 26.4.0 (0.4.4-dev.6). cryptography 51 came out on
+  2 December with OpenSSL 4.1, which offers DTLS 1.3, and aiortc 1.16 can't finish a DTLS handshake as the
+  client with it: the CI check of the SD link through NAT failed with no data-channel reply. The bridge is the
+  DTLS server on the SD link, and in a local test it still connected with cryptography 51, so the add-on
+  wasn't broken yet; the pin keeps a fresh image build on the versions proven on the camera. aiortc 1.17.1
+  fixes this but needs aioice 0.15, which stays held back. The CI camera now uses the same pins.
+- New `sensor.<cam>_sd_clips_today` (0.4.4-dev.5): daily counts of SD card runs, clips asked and pulled, and why
+  runs fell short, kept for 14 days across restarts (counts only). The Home Assistant log keeps about an hour,
+  too little to judge the card link over a day. Each run also logs a one-line summary. A measuring tool, not
+  a fix.
+- SD link: a fresh session when the camera never answers the card listing (0.4.4-dev.4). In one run the link
+  came up but the camera sent no video and answered nothing; the run gave up and the visits waited an hour.
+  The bridge now opens one more session at once (it doesn't use up the session kept for a blocked clip) and
+  logs whether a video frame came and how long the camera had been silent. Not yet proven on the camera.
+- Clip limit: clips from the last 24 hours are no longer deleted on a busy day (0.4.4-dev.4). The limit only
+  grows at the midnight audit, so a day with more visits than the limit lost its morning's clips. Recent clips
+  are now kept past the limit, up to `clips_max` and only with more than 2 GB free, and one full day (not two
+  in a row) grows the limit. `sensor.<cam>_clip_storage` shows how many are being kept as `keeping`.
+- aioice is pinned to 0.14.0, the version proven on the camera (0.4.4-dev.4). aioice 0.15 came out the same day
+  and changes the internals the SD link patches; a new image build would otherwise have picked it up untested.
+- SD link: delayed acknowledgements (0.4.4-dev.3). In the dev.2 logs the camera kept resending data we had
+  already acknowledged and stopped answering our checks about 4 MB into a session, then left: our packets
+  stopped getting through to it. aiortc acknowledged every packet (about 300 a second); the bridge now
+  acknowledges every second packet or after 200 ms, as the phone app's stack does, and still at once on a gap
+  or duplicate. New option `sd_delayed_ack` (on) to turn it off. Not yet proven on the camera.
+- SD link, without host networking (0.4.4-dev.2). On real hardware the camera stopped sending part-way through
+  a clip with nothing lost and our receive window open, then left the session about 80 s in and refused new
+  ones. The bridge now:
+  - re-acknowledges what it has 2 s into a stall (a duplicate SACK, harmless) before asking for the clip
+    again, since a retry makes the camera send the whole file from the start;
+  - ends the session after 12 s of total silence from the camera instead of waiting out the clip's timeout;
+  - logs how often the camera sent data again (resent chunks mean our acknowledgements weren't reaching it),
+    whether it resumed after the re-acknowledgement, and how far the signalling got when no link comes up
+    (auth, join, offers, answer, candidates: counts only, no ids).
+- Fix: with `clip_source: sd_only`, visits whose clip the card didn't deliver got no clip at all (0.4.4-dev.1).
+  One wake carries at most 6 clips and the card link often drops partway through, so on a busy day most visits
+  were left with nothing. Each visit now gets its cloud clip straight away as a stand-in, and the card's full
+  clip replaces it when it arrives.
+- SD backfill fetches named birds first, then the newest visits, so the visits worth watching get the card's clip.
+- A wake where the link never came up no longer uses up the visits' SD tries; a try only counts once the camera
+  answered the card listing. A card clip is never overwritten by a later cloud job or a re-fetch.
+- Tests: the link-statistics test's fake ICE receiver now answers aioice 0.14's paired-address check.
+
 ## 0.4.3
 - A PEER_OUT no longer ends the SD session at all (0.4.3-dev.21). On real hardware dev.20 still ended a
   session on one that named the camera, 4 s before the link came up, and the link then came up fine; the

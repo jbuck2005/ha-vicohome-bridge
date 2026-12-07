@@ -107,13 +107,16 @@ _DTLS = {20: "ccs", 21: "alert", 22: "hs", 23: "data"}
 
 def _kind(data) -> str:
     """What a datagram on the link is, by its first bytes (RFC 7983): STUN, DTLS record type, RTCP type
-    or RTP. DTLS "data" carries the SCTP data channel; an "alert" means one side is closing DTLS."""
+    or RTP. DTLS "data" (or "dtls13-data" once DTLS 1.3 is in use) carries the SCTP data channel; an
+    "alert" means one side is closing DTLS."""
     if not data:
         return "empty"
     b = data[0]
     if b < 4:
         return "stun"
-    if 20 <= b <= 63:
+    if 32 <= b <= 63:
+        return "dtls13-data"   # a DTLS 1.3 encrypted record (unified header, RFC 9147 section 4)
+    if 20 <= b <= 31:
         return "dtls-" + _DTLS.get(b, "other")
     if 128 <= b <= 191:
         pt = data[1] if len(data) > 1 else 0
@@ -261,14 +264,64 @@ aioice.ice.StunProtocol.connection_made = _sp_cm_count
 _sctp_sack = RTCSctpTransport._send_sack
 
 
-async def _sctp_sack_count(self):
+async def _sctp_sack_now(self):
+    """Send a SACK now (counted)."""
     if NET:
         NET["sacks"] += 1
         NET["last_sack"] = time.time()
+    self._sack_pkts = 0
     return await _sctp_sack(self)
 
 
-RTCSctpTransport._send_sack = _sctp_sack_count
+# Delayed acknowledgements (RFC 4960 section 6.2): aiortc sends a SACK for every packet it receives, about
+# 300 a second while a clip comes off the card, on top of the audio. On real hardware the camera stopped
+# taking our packets about 4 MB into a session (it kept resending data we had already acknowledged) and
+# then left. The phone app's SCTP stack acknowledges every second packet or after 200 ms, so we do the
+# same, which halves what we send the camera. A gap or a duplicate is still acknowledged at once.
+SACK_EVERY = [2]          # sd_delayed_ack off sets 1: a SACK per packet, as aiortc does
+SACK_DELAY_S = 0.2
+
+
+async def _sctp_sack_delayed(self):
+    if SACK_EVERY[0] <= 1 or self._sack_misordered or self._sack_duplicates:
+        return await _sctp_sack_now(self)
+    self._sack_pkts = getattr(self, "_sack_pkts", 0) + 1
+    if self._sack_pkts >= SACK_EVERY[0]:
+        return await _sctp_sack_now(self)
+    if getattr(self, "_sack_timer", None) is None:
+        self._sack_timer = self._loop.call_later(SACK_DELAY_S, _sack_timer_fired, self)
+
+
+def _sack_timer_fired(self) -> None:
+    self._sack_timer = None
+    if self._sack_needed:
+        asyncio.ensure_future(_sack_flush(self))
+
+
+async def _sack_flush(self) -> None:
+    try:
+        if self._sack_needed:
+            await _sctp_sack_now(self)
+    except Exception:   # the association closed under the timer
+        pass
+
+
+RTCSctpTransport._send_sack = _sctp_sack_delayed
+
+# Data chunks the camera sent again (a TSN we already had). aiortc forgets them after each SACK, so they
+# are counted here for the whole session: retransmissions during a stall mean our acknowledgements are not
+# reaching the camera; none mean the camera simply stopped sending.
+_sctp_mark = RTCSctpTransport._mark_received
+
+
+def _sctp_mark_count(self, tsn):
+    dup = _sctp_mark(self, tsn)
+    if dup and NET:
+        NET["rtx"] = NET.get("rtx", 0) + 1
+    return dup
+
+
+RTCSctpTransport._mark_received = _sctp_mark_count
 
 # Optional SCTP receive window (sd_rx_window_kb): how much the camera may send before it waits
 # for our acknowledgements. aiortc's default is 1 MB; a smaller window means smaller bursts.
@@ -320,7 +373,8 @@ def net_stats(pc) -> str:
     if sctp is not None:
         sc = (f"rx tsn {getattr(sctp, '_last_received_tsn', None)} gaps {len(getattr(sctp, '_sack_misordered', ()))} "
               f"dups {len(getattr(sctp, '_sack_duplicates', ()))} rwnd {getattr(sctp, '_advertised_rwnd', 0) // 1024}k "
-              f"unacked {len(getattr(sctp, '_sent_queue', ()))} sacks {NET['sacks']} (last {ago(NET['last_sack'])})")
+              f"unacked {len(getattr(sctp, '_sent_queue', ()))} resent to us {NET.get('rtx', 0)} "
+              f"sacks {NET['sacks']} (last {ago(NET['last_sack'])})")
     return (f"in {NET['in']} pkts {NET['in_b'] // 1024} kB (last {ago(NET['last_in'])}, {len(NET['srcs'])} "
             f"source(s)); out {NET['out']} pkts {NET['out_b'] // 1024} kB (last {ago(NET['last_out'])}, send errors "
             f"{NET['send_err']}); our checks {NET.get('out_req', 0)} sent, {NET.get('in_resp', 0)} answered (last answer "
@@ -339,6 +393,19 @@ def _deaf() -> bool:
     unanswered = NET.get("out_req", 0) - NET.get("in_resp", 0)
     last_resp, last_req = NET.get("last_in_resp", 0), NET.get("last_in_req", 0)
     return unanswered >= 2 and bool(last_resp) and now - last_resp >= 6 and bool(last_req) and now - last_req < 3
+
+
+def stage_text(stage: dict) -> str:
+    """How far the signalling got: e.g. "auth ok, join ok, peer-in 1, offers 1, no answer, 0 candidates"."""
+    return (f"auth {stage.get('auth', '-')}, join {stage.get('join', '-')}, peer-in {stage.get('peer_in', 0)}, "
+            f"offers {stage.get('offers', 0)}, {'answer' if stage.get('answer') else 'no answer'}, "
+            f"{stage.get('candidates', 0)} candidate(s), peer-out {stage.get('peer_out', 0)}")
+
+
+def _silent_for() -> float:
+    """Seconds since the camera last sent us anything at all (0 before the first datagram)."""
+    last = NET.get("last_in") if NET else 0
+    return time.time() - last if last else 0.0
 
 
 def _peer_out_fields(msg: dict, serial: str) -> tuple:
@@ -367,8 +434,8 @@ async def _query_consent_keep(self) -> None:
         await asyncio.sleep(aioice.ice.CONSENT_INTERVAL * (0.8 + 0.4 * secrets.randbelow(1000) / 1000))
         for pair in list(self._nominated.values()):
             try:
-                await pair.protocol.request(self.build_request(pair, nominate=False), pair.remote_addr,
-                                            integrity_key=self.remote_password.encode("utf8"), retransmissions=0)
+                # aioice 0.15's own consent request: not retransmitted, and counted in the pair's statistics.
+                await self._pair_request(pair, self.build_request(pair, nominate=False), consent=True)
                 if failures >= CONSENT_LOG_AFTER:
                     LOG.info("sdfetch: the camera answers ICE consent checks again")
                 failures = 0
@@ -405,8 +472,12 @@ STALL_NOTE_S = 3         # note once when no data has arrived for this long
 UNACKED_GIVE_UP_S = 20   # the camera took the link but stopped acknowledging our messages
 RESUME_AFTER_S = 6       # a clip that gets nothing new for this long is asked for again from where it stopped
 RESUMES = 3              # at most this many times per clip
+CHUNK_KB = [0]           # sd_chunk_kb: ask for each clip in closed byte ranges of this size (0: the whole file)
+NUDGE_AFTER_S = 2        # a clip that gets nothing new for this long gets a fresh acknowledgement from us
+SILENT_GIVE_UP_S = 12    # the camera sent nothing at all (no data, checks or RTCP) for this long: it left
 SEND_AUDIO = [True]      # sd_send_audio: send the camera a silent audio stream (off broke the listing in dev.17)
 SESSIONS = 2             # sessions per run: a recording that blocks one gets the rest a fresh session
+LIST_RETRIES = 1         # extra sessions per run when the camera never answers the card listing
 
 
 def _clip_paths(item: dict, name: str, serial: str) -> list[tuple[str, str]]:
@@ -560,12 +631,13 @@ class _Tunnel:
         except ValueError:
             return 0
 
-    async def _wait(self, sid: int, timeout: float, label: str | None = None, stall_s: float | None = None):
+    async def _wait(self, sid: int, timeout: float, label: str | None = None, stall_s: float | None = None,
+                    want: int | None = None):
         t0 = time.time()
         next_note = t0 + 10
         next_stats = t0 + STATS_EVERY_S
         last_rx, last_change, stall_noted = self._rx_bytes(), t0, False
-        deaf_noted = False
+        deaf_noted = nudged = False
         while time.time() - t0 < timeout:
             d = self._collected().get(sid)
             if label:
@@ -574,17 +646,31 @@ class _Tunnel:
                     if stall_noted:
                         self.log.info("sdfetch: %s: data again after %.0f s: %s", label, time.time() - last_change,
                                       net_stats(self.pc))
-                    last_rx, last_change, stall_noted = rx, time.time(), False
+                    if nudged:
+                        self.log.info("sdfetch: %s: the camera resumed after our fresh acknowledgement", label)
+                    last_rx, last_change, stall_noted, nudged = rx, time.time(), False, False
                 elif not stall_noted and time.time() - last_change >= STALL_NOTE_S:
                     stall_noted = True
                     self.log.info("sdfetch: %s: nothing new for %d s: %s", label, STALL_NOTE_S, net_stats(self.pc))
                 if time.time() >= next_stats:
                     next_stats += STATS_EVERY_S
                     self.log.info("sdfetch link: %s", net_stats(self.pc))
-            if d and (d["end"] or (self._declared(d) and len(d["body"]) >= self._declared(d))):
+            if d and (d["end"] or (self._declared(d) and len(d["body"]) >= self._declared(d))
+                      or (want and len(d["body"]) >= want)):
                 return d
             if self.done is not None and self.done.is_set():
                 break   # the camera ended the session or ICE failed; nothing more will arrive
+            if label and d and d["status"] and not nudged and time.time() - last_change >= NUDGE_AFTER_S:
+                # The camera stopped part-way with nothing lost and our window open. Re-acknowledge what we
+                # have (a duplicate SACK is harmless): if our last acknowledgement went missing on the way,
+                # this frees the camera's send window without asking for the file again.
+                nudged = True
+                await self._nudge()
+            if label and _silent_for() >= SILENT_GIVE_UP_S:
+                self.log.warning("sdfetch: %s: the camera has sent nothing at all for %d s; it has left the "
+                                 "session: %s", label, SILENT_GIVE_UP_S, net_stats(self.pc))
+                self.stalled = True
+                break
             if label and not deaf_noted and _deaf():
                 deaf_noted = True
                 self.log.info("sdfetch: %s: the camera stopped answering our checks but still sends its own; our "
@@ -607,6 +693,16 @@ class _Tunnel:
                               self.pc.iceConnectionState if self.pc else "-", self._unacked_for())
             await asyncio.sleep(0.3)
         return self._collected().get(sid)
+
+    async def _nudge(self) -> None:
+        sctp = getattr(self.pc, "sctp", None) if self.pc else None
+        if sctp is None or not hasattr(sctp, "_sack_misordered"):
+            return
+        try:
+            await _sctp_sack_now(sctp)
+            NET["nudges"] = NET.get("nudges", 0) + 1
+        except Exception as err:   # the association may be closing; the stall handling carries on
+            self.log.debug("sdfetch: could not re-acknowledge: %s", err)
 
     def _unacked_for(self) -> float:
         """Seconds the oldest data-channel message has waited for the camera's acknowledgement (0 if none)."""
@@ -708,6 +804,10 @@ class _Tunnel:
         self._ws = ws
         pending, offered, answered = [], [False], [False]
         offer_msg: dict = {}
+        # How far the signalling got, for the log when no link comes up (counts and flags only, no ids).
+        stage = {"auth": "-", "join": "-", "peer_in": 0, "offers": 0, "answer": False, "candidates": 0,
+                 "peer_out": 0}
+        self._stage = stage
 
         async def send(obj):
             await ws.send(json.dumps(obj, separators=(",", ":")))
@@ -716,6 +816,7 @@ class _Tunnel:
             method, mtype = msg.get("method"), msg.get("messageType")
             self.log.debug("sdfetch signalling: %s %s", method, mtype or "")
             if method == "AUTH_RESPONSE":
+                stage["auth"] = "ok" if msg.get("code") == 0 else f"code {msg.get('code')}"
                 if msg.get("code") != 0:
                     self.done.set()
                     return
@@ -726,14 +827,19 @@ class _Tunnel:
                             "recipientClientId": self.serial, "supportRtcConnectAcceleration": 1,
                             "accessToken": data["accessToken"]})
             elif method == "JOIN_LIVE_RESPONSE":
+                stage["join"] = "ok" if msg.get("code") == 0 else f"code {msg.get('code')}"
                 if msg.get("code") == 0:
                     await on_message({"method": "PEER_IN"})
             elif method == "PEER_IN" and offered[0] and not answered[0]:
+                stage["peer_in"] += 1
                 if time.time() - offer_msg.get("_t", 0) >= 3:
                     offer_msg["_t"] = time.time()
+                    stage["offers"] += 1
                     await send({k: v for k, v in offer_msg.items() if not k.startswith("_")})
             elif method == "PEER_IN" and not offered[0]:
                 offered[0] = True
+                stage["peer_in"] += 1
+                stage["offers"] += 1
                 await pc.setLocalDescription(await pc.createOffer())
                 comp = compress_offer(pc.localDescription.sdp)
                 offer_msg.update({"method": "TRANSMIT", "messageType": "SDP_OFFER",
@@ -749,6 +855,7 @@ class _Tunnel:
                 if not answer:
                     return
                 answered[0] = True
+                stage["answer"] = True
                 await pc.setRemoteDescription(RTCSessionDescription(sdp=answer, type="answer"))
                 for c in pending:
                     await pc.addIceCandidate(c)
@@ -770,6 +877,7 @@ class _Tunnel:
                     return
                 cand = candidate_from_sdp(line.split(":", 1)[1] if line.startswith("candidate:") else line)
                 cand.sdpMid, cand.sdpMLineIndex = p.get("sdpMid"), p.get("sdpMLineIndex")
+                stage["candidates"] += 1
                 if pc.remoteDescription:
                     await pc.addIceCandidate(cand)
                 else:
@@ -779,6 +887,7 @@ class _Tunnel:
                 # app our session signs out) leaves, and it can name the camera even then. Ending on it
                 # stopped the wait for video and every request at once (0.4.3-dev.16 to dev.20). The link
                 # decides instead: the data channel closing, ICE failing, or the stall timeouts.
+                stage["peer_out"] += 1
                 fields, camera = _peer_out_fields(msg, self.serial)
                 self.log.info("sdfetch: PEER_OUT %s the link (fields: %s; the camera's serial in: %s); carrying on",
                               "after" if dc_open.done() else "before", ", ".join(fields) or "-",
@@ -801,7 +910,8 @@ class _Tunnel:
             await asyncio.wait_for(dc_open, timeout)
         except asyncio.TimeoutError:
             # Name the stage, so a link that can't reach the camera isn't logged as a bare timeout.
-            raise RuntimeError(f"no link to the camera after {timeout:.0f} s (ICE {pc.iceConnectionState})") from None
+            raise RuntimeError(f"no link to the camera after {timeout:.0f} s (ICE {pc.iceConnectionState}; "
+                               f"{stage_text(stage)})") from None
         self.log.info("sdfetch: link up (%s); rcvbuf %d kB, rx window %d kB", _pair_kind(pc), NET.get("rcvbuf", 0) // 1024,
                       (getattr(pc.sctp, "_advertised_rwnd", 0) if pc.sctp else 0) // 1024)
         mapped = NET.get("mapped")
@@ -839,7 +949,8 @@ class _Tunnel:
         self._send_http("POST", "/dc/rtcconnection/open", body=json.dumps({"deviceSdpMode": 0, "serialNumber": self.serial}))
         await asyncio.sleep(2)
 
-    async def list_segments(self, start: float, stop: float) -> list[dict]:
+    async def list_segments(self, start: float, stop: float) -> list[dict] | None:
+        """The card's recordings in the window; None when the camera never answered (not an empty card)."""
         body = {"app": {"appType": "Android", "version": 0}, "crossCameraOnly": False, "fromSDCard": True,
                 "storeType": "sd_card", "serialNumber": [self.serial], "startTimestamp": int(start),
                 "endTimestamp": int(stop), "from": 0, "to": 2000, "language": "en", "countryNo": "US"}
@@ -866,7 +977,10 @@ class _Tunnel:
                 pass
         if not out:
             if not d or not d["status"]:
-                self.log.info("sdfetch: the camera didn't answer the card listing in 15 s: %s", net_stats(self.pc))
+                self.log.info("sdfetch: the camera didn't answer the card listing in 15 s (video frame %s, "
+                              "camera silent %.0f s): %s", "seen" if self.first_frame is not None and self.first_frame.done() else "never seen",
+                              _silent_for(), net_stats(self.pc))
+                return None
             else:
                 self.log.info("sdfetch: the card listing came back empty (%d bytes; %s)", len(d["body"]),
                               _shape(d["status"].decode(errors="replace")[:120], self.serial))
@@ -879,6 +993,8 @@ class _Tunnel:
         path = path or f"/dc/video/mp4/{name}?sn={self.serial}"
         self.log.debug("sdfetch: GET %s", _shape(path, self.serial))
         deadline = time.time() + timeout
+        if CHUNK_KB[0]:
+            return await self._fetch_chunks(name, path, deadline, int(CHUNK_KB[0]) * 1024)
         body, total, tries = bytearray(), 0, 0
         while True:
             start = len(body)
@@ -915,6 +1031,78 @@ class _Tunnel:
             self.log.info("sdfetch: %s: stalled at %d of %d kB; asking again from there (try %d of %d): %s", name,
                           len(body) // 1024, total // 1024, tries, RESUMES, net_stats(self.pc))
 
+    async def _fetch_chunks(self, name: str, path: str, deadline: float, chunk: int) -> bytes | None:
+        """GET one clip as a run of closed byte ranges of `chunk` bytes (sd_chunk_kb). The camera's stalls
+        have hit single long transfers a few MB in; smaller requests each finish before that.
+
+        Seen on the camera: it honours a closed range in the bytes it sends, but its status frame still
+        declares the whole file's length. So the first answer gives the file size, and each range counts as
+        done once its own bytes are in, not when the declared length is reached. A range that stalls part-way
+        is asked for again from the byte it stopped at, up to RESUMES times per clip. If the camera sends
+        more than was asked for, the file is taken whole from the first answer."""
+        body, tries, requests, total = bytearray(), 0, 0, 0
+        while True:
+            start = len(body)
+            end = start + chunk - 1
+            if total:
+                end = min(end, total - 1)
+            want = end - start + 1
+            requests += 1
+            gid = self._send_http("GET", path,
+                                  headers=["Accept:*/*", "Connection:close", "Host:127.0.0.1:15000",
+                                           "Icy-MetaData:1", f"Range:bytes={start}-{end}"])
+            d = await self._wait(gid, max(5.0, deadline - time.time()), label=name,
+                                 stall_s=RESUME_AFTER_S if tries < RESUMES else None, want=want)
+            if not d or not d["status"]:
+                self.log.info("sdfetch: %s: the camera didn't answer the range from byte %d", name, start)
+                return None
+            code = _http_code(d)
+            dl = self._declared(d)
+            if start and (code >= 400 or (dl == 0 and not d["body"])):
+                # Asked past the end of a file whose size we never learnt.
+                self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, start // 1024, requests)
+                return bytes(body)
+            if not total:
+                # A length that equals the range is plain HTTP (the range's own length): size still unknown.
+                total = dl if (start == 0 and dl != want) else 0
+                if total and requests == 1:
+                    self.log.info("sdfetch: %s: %d kB, asking for it %d kB at a time", name, total // 1024,
+                                  chunk // 1024)
+            got = bytes(d["body"])
+            if start == 0 and total and len(got) >= total:
+                if total > want:
+                    self.log.info("sdfetch: %s: the camera ignored the range and sent the whole file", name)
+                return got[:total]
+            got = got[:want]
+            body += got
+            if not total and dl and len(got) >= dl and dl < want:
+                self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, len(body) // 1024, requests)
+                return bytes(body)   # no size known and a short answer: that was the end
+            if total and len(body) >= total:
+                if tries:
+                    self.log.info("sdfetch: %s: complete after %d retr%s", name, tries, "y" if tries == 1 else "ies")
+                self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, len(body) // 1024, requests)
+                return bytes(body[:total])
+            if self.stalled or (self.done is not None and self.done.is_set()) or time.time() >= deadline:
+                return None
+            if len(got) >= want:
+                continue   # this range is in: ask for the next one
+            # The range stalled part-way.
+            if tries >= RESUMES:
+                return None
+            tries += 1
+            self.log.info("sdfetch: %s: range stalled at %d of %d kB; asking again from there (try %d of %d): %s",
+                          name, len(body) // 1024, total // 1024, tries, RESUMES, net_stats(self.pc))
+
+
+def _http_code(d) -> int:
+    """The HTTP status the camera put in a response's status frame (0 when it gave none)."""
+    try:
+        return int(json.loads(d["status"].decode()).get("httpCode") or 0) if d and d["status"] else 0
+    except (ValueError, AttributeError):
+        return 0
+
+
 def _match(seg: list[dict], vts: float) -> dict | None:
     cover = [s for s in seg if s.get("timestamp") and s["timestamp"] - 5 <= vts <= s["timestamp"] + (s["period"] or 20) + 2]
     pool = cover or [s for s in seg if s.get("timestamp") and abs(s["timestamp"] - vts) <= 30]
@@ -941,24 +1129,43 @@ def assign_segments(seg: list[dict], visits: list[tuple]) -> tuple[dict[str, lis
     return {name: [trace] for name, (trace, _) in best.items()}, matched - len(best)
 
 
-async def _run(api, serial: str, visits: list[tuple], iface_ip, per_clip_s, log) -> dict:
+async def _run(api, serial: str, visits: list[tuple], iface_ip, per_clip_s, log, info: dict | None = None) -> dict:
     """Fetch the visits' recordings. A recording whose request the camera never acknowledges blocks
     the whole data channel, so the session is closed and the rest are fetched in a fresh one, with the
     stuck recording tried last there by its next path (videoUrl, then one built from the name)."""
     out: dict = {}
+    info = {} if info is None else info
+    info.update(sessions=0, blocked=0, list_retries=0)
     want: dict | None = None
     alts: dict[str, list] = {}
     stuck: dict[str, int] = {}          # name -> index of the path to try next
-    for session in range(1, SESSIONS + 1):
+    session, sessions, list_retry = 0, SESSIONS, LIST_RETRIES
+    while session < sessions:
+        session += 1
+        info["sessions"] += 1
         t = _Tunnel(api, serial, iface_ip, log)
         try:
             await t.connect()
-            await t.prepare(35 if session == 1 else 8)   # a camera already awake needs no long wait
+            await t.prepare(35 if session == 1 or want is None else 8)   # a camera already awake needs no long wait
             if want is None:
                 lo = min(v[1] for v in visits) - 60
                 hi = max(v[1] for v in visits) + 60
                 seg = await t.list_segments(lo, hi)
+                if seg is None:
+                    # The link came up but the camera never answered (seen with no video frame and no
+                    # consent answers either): a dead session. A fresh one usually works, and costs no
+                    # more than the next hourly try would; it doesn't use up the blocked-clip session.
+                    if list_retry <= 0:
+                        log.warning("sdfetch: no answer to the card listing again; giving up for now")
+                        info["error"] = "listing unanswered"
+                        break
+                    list_retry -= 1
+                    info["list_retries"] += 1
+                    sessions += 1
+                    log.warning("sdfetch: no answer to the card listing; trying a fresh session")
+                    continue
                 log.info("sdfetch: camera lists %d SD segments for the window", len(seg))
+                info["listed"] = True
                 want, shared = assign_segments(seg, visits)
                 if shared:
                     log.info("sdfetch: %d visit(s) share a recording with a closer visit; they keep their cloud clip",
@@ -981,6 +1188,7 @@ async def _run(api, serial: str, visits: list[tuple], iface_ip, per_clip_s, log)
                     log.info("sdfetch: pulled %s (%d bytes)", name, len(data))
                 elif t.stalled:
                     stuck[name] = i + 1
+                    info["blocked"] += 1
                     log.warning("sdfetch: %s blocked the session; %s", name,
                                 "trying the rest in a new session" if session < SESSIONS else "giving up for now")
                     break
@@ -991,6 +1199,7 @@ async def _run(api, serial: str, visits: list[tuple], iface_ip, per_clip_s, log)
                 break   # every recording was tried without blocking the session
         except Exception as err:
             log.warning("sdfetch: session %d failed: %s", session, str(err) or err.__class__.__name__)
+            info["error"] = "no link" if "no link" in str(err) else "session failed"
             break
         finally:
             await t.close()
@@ -1002,7 +1211,10 @@ async def _poll(api, serial: str, start: float, stop: float, known, max_fetch: i
     try:
         await t.connect()
         await t.prepare()
-        seg = [s for s in await t.list_segments(start, stop)
+        listed = await t.list_segments(start, stop)
+        if listed is None:
+            raise RuntimeError("the camera didn't answer the card listing")
+        seg = [s for s in listed
                if s.get("timestamp") and (s.get("period") or 0) >= 3 and not known(s)]
         seg.sort(key=lambda s: s["timestamp"], reverse=True)   # newest first: they matter most
         log.info("sdpoll: camera lists %d new SD recording(s) since the last poll", len(seg))
@@ -1033,16 +1245,19 @@ def poll_sd_recordings(api, serial: str, start: float, stop: float, known=lambda
 
 
 def fetch_sd_clips(api, serial: str, visits: list[tuple], iface_ip: str | None = None,
-                   per_clip_s: float = 90, log: logging.Logger = LOG) -> dict:
+                   per_clip_s: float = 90, log: logging.Logger = LOG, info: dict | None = None) -> dict:
     """Pull the full SD recording for each (trace_id, unix_ts) visit. Returns {trace_id: mp4 bytes}.
 
     One WebRTC session for the batch. Safe to call from a worker thread. Never raises: logs and
-    returns what it got (possibly empty) so the cloud path is never disturbed.
+    returns what it got (possibly empty) so the cloud path is never disturbed. If given, ``info["listed"]``
+    is set once the camera answered the card listing.
     """
     if not visits:
         return {}
     try:
-        return asyncio.run(_run(api, serial, list(visits), iface_ip, per_clip_s, log))
+        return asyncio.run(_run(api, serial, list(visits), iface_ip, per_clip_s, log, info))
     except Exception as err:
         log.warning("sdfetch: session failed: %s", str(err) or err.__class__.__name__)
+        if info is not None:
+            info.setdefault("error", "session failed")
         return {}

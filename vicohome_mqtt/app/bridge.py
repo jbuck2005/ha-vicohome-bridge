@@ -31,7 +31,7 @@ from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seco
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -41,6 +41,8 @@ RECENT_IN_ATTRIBUTES = 10
 # Clip repair: how often the kept visits of the last REPAIR_WINDOW_S are checked against the cloud,
 # how soon after a start, and how many times one clip is made again before it is left alone.
 REPAIR_EVERY_S = 3600
+SD_STATS_DAYS = 14          # days of SD card run counts kept in the state file and the sensor
+KEEP_RECENT_S = 24 * 3600   # clips this young are kept past the limit on a busy day (up to clips_max)
 REPAIR_FIRST_AFTER_S = 120
 REPAIR_WINDOW_S = 48 * 3600
 MAX_REPAIRS = 3
@@ -87,13 +89,14 @@ def slug(text: str) -> str:
 
 def load_options() -> dict[str, Any]:
     defaults = {
-        "email": "", "password": "", "region": "us", "api_base_override": "",
+        "provider": "vicohome", "email": "", "password": "", "region": "us",
+        "api_base_override": "", "birdnee_base_override": "",
         "poll_interval": 60, "bootstrap_hours": 24, "base_topic": "vicohome_mqtt",
         "discovery_prefix": "homeassistant", "image_source": "keyshot",
         "save_images": True, "media_folder": "vicohome", "retention_days": 30,
         "motion_seconds": 60, "log_level": "info",
         "save_clips": True, "clips_to_keep": 60, "clips_max": 600, "clip_folder": "vicohome",
-        "clip_source": "cloud_first", "sd_fetch_hours": 1, "sd_rx_window_kb": 1024, "sd_nat_candidate": True, "sd_send_audio": True,
+        "clip_source": "cloud_first", "sd_fetch_hours": 1, "sd_rx_window_kb": 1024, "sd_chunk_kb": 0, "sd_nat_candidate": True, "sd_send_audio": True, "sd_delayed_ack": True,
         "visit_source": "cloud", "sd_poll_minutes": SD_POLL_MINUTES_DEFAULT,
         "mqtt_host": "", "mqtt_port": 1883, "mqtt_username": "", "mqtt_password": "",
     }
@@ -144,6 +147,10 @@ def sd_polling(opts: dict[str, Any]) -> bool:
 def clip_mode(opts: dict[str, Any]) -> str:
     """clip_source, except that visits found on the SD card always take their clip from the card."""
     return "sd_only" if sd_polling(opts) else opts.get("clip_source", "cloud_first")
+
+
+def _named_bird(rec: dict) -> bool:
+    return str(rec.get("bird") or "").strip().lower() not in ("", "unidentified", "unknown")
 
 
 _sd_key: bytes | None = None
@@ -217,7 +224,9 @@ class Bridge:
         self.last_ok: float | None = None
         self.tracker = Tracker(STATE_FILE, self.tz)
         self.api = VicohomeClient(opts["email"], opts["password"], opts["region"],
-                                  opts.get("api_base_override") or "")
+                                  opts.get("api_base_override") or "",
+                                  provider=opts.get("provider") or "vicohome",
+                                  birdnee_base=opts.get("birdnee_base_override") or "")
         # A poll and a clip re-fetch (started from MQTT) never run at the same time.
         self.lock = threading.Lock()
         self.refetch_hours = REFETCH_HOURS_DEFAULT
@@ -364,6 +373,11 @@ class Bridge:
                 cfg("button", "sd_test", {
                     "name": "Test SD fetch", "icon": "mdi:sd", "entity_category": "diagnostic",
                     "command_topic": self.sd_test_topic, "payload_press": "PRESS"})
+                cfg("sensor", "sd_clips_today", {
+                    "name": "SD clips today", "icon": "mdi:sd", "unit_of_measurement": "clips",
+                    "state_class": "total_increasing", "entity_category": "diagnostic",
+                    "state_topic": f"{self.base}/sd", "value_template": "{{ value_json.pulled }}",
+                    "json_attributes_topic": f"{self.base}/sd"})
             cfg("number", "refetch_hours", {
                 "name": "Re-fetch hours", "icon": "mdi:history", "entity_category": "config",
                 "command_topic": f"{self.refetch_hours_topic}/set", "state_topic": self.refetch_hours_topic,
@@ -386,21 +400,44 @@ class Bridge:
         sub = slug(self.opts["clip_folder"])
         return ClipMaker(root / "www" / sub, f"/local/{sub}", self.api.fetch_text)
 
+    def clip_keep(self, now: float | None = None) -> int:
+        """How many of the newest clips to keep: the limit, or every visit of the last 24 hours if more.
+
+        A busy day can have more visits than the limit (it only grows at the next midnight audit), and
+        pruning by count alone would delete that morning's clips. Recent clips are kept up to clips_max,
+        and only while the disk has room.
+        """
+        cap = self.budget.cap
+        now = time.time() if now is None else now
+        recent = sum(1 for r in self.tracker.newest(self.budget.maximum) if r["timestamp"] >= now - KEEP_RECENT_S)
+        if recent <= cap:
+            return cap
+        try:
+            free = shutil.disk_usage(self.clips.folder.parent).free
+        except (OSError, AttributeError):
+            free = None
+        if free is not None and free < ClipBudget.MIN_FREE_BYTES_TO_GROW:
+            return cap
+        return min(self.budget.maximum, recent)
+
     def handle_clips(self) -> None:
         if not self.clips:
             return
         changed = set()
         for serial, trace_id, url in self.clips.process():
             self.tracker.set_field(serial, trace_id, "clip_url", url)
+            self.tracker.set_field(serial, trace_id, "clip_src", "cloud")
             changed.add(serial)
         for trace_id, (serial, seconds) in self.clips.saved.items():
             self.tracker.set_field(serial, trace_id, "clip_seconds", seconds)
             changed.add(serial)
         self.clips.saved.clear()
-        keep = [r["trace_id"] for r in self.tracker.newest(self.budget.cap)]
+        keep_n = self.clip_keep()
+        keep = [r["trace_id"] for r in self.tracker.newest(keep_n)]
         removed = self.clips.prune(keep)
         if removed:
-            LOG.info("Removed %d old clip(s) to keep the newest %d", removed, len(keep))
+            LOG.info("Removed %d old clip(s) to keep the newest %d%s", removed, len(keep),
+                     f" (the last 24 hours; limit {self.budget.cap})" if keep_n > self.budget.cap else "")
             keep_set = set(keep)
             for cam in self.tracker.cameras.values():
                 for rec in cam.get("history", []):
@@ -425,7 +462,7 @@ class Bridge:
         if not self.clips or now < self._next_repair:
             return
         self._next_repair = now + REPAIR_EVERY_S
-        recs = [r for r in self.tracker.newest(self.budget.cap)
+        recs = [r for r in self.tracker.newest(self.clip_keep(now))
                 if now - REPAIR_WINDOW_S <= r["timestamp"] <= now - TRUST_AFTER_S
                 and int(r.get("clip_repairs") or 0) < MAX_REPAIRS and not self.clips.busy(r["trace_id"])]
         if not recs:
@@ -483,8 +520,8 @@ class Bridge:
             if int(rec.get("sd_tries") or 0) >= SD_MAX_TRIES or self.clips.busy(trace_id):
                 continue
             if mode == "sd_only":
-                if rec.get("clip_seconds") and self.clips.path_for(trace_id).exists():
-                    continue  # already have this visit's clip from the card
+                if rec.get("clip_src") != "cloud" and self.clips.path_for(trace_id).exists():
+                    continue  # already have this visit's clip from the card (a cloud stand-in is replaced)
             else:  # cloud_first: only what the cloud left incomplete and still short
                 ev = fresh.get(trace_id)
                 if ev is None or ev.received_all_slice:
@@ -512,18 +549,75 @@ class Bridge:
             LOG.warning("SD fetch unavailable (WebRTC deps missing?): %s", err)
             return
         iface = self._lan_ip()
+        by_trace = {r["trace_id"]: r for r in recs}
         for serial, visits in want.items():
+            # Named birds first, then the newest: with more visits than one wake can carry, the ones
+            # worth watching get the card's full clip and the rest keep their cloud clip.
+            visits.sort(key=lambda v: (not _named_bird(by_trace.get(v[0], {})), -v[1]))
             batch = visits[:SD_MAX_PER_CYCLE]
-            for trace_id, _ in batch:
-                self.tracker.set_field(serial, trace_id, "sd_tries", int(
-                    next((r.get("sd_tries") for r in recs if r["trace_id"] == trace_id), 0) or 0) + 1)
             if not self.api.sd_card_present(serial):
                 LOG.info("SD backfill: camera %s has no card; leaving %d clip(s) to the cloud", serial, len(batch))
                 continue
             LOG.info("SD backfill: fetching %d full clip(s) from camera %s's card", len(batch), serial)
-            got = fetch_sd_clips(self.api, serial, batch, iface_ip=iface, log=LOG)
+            info: dict = {}
+            got = fetch_sd_clips(self.api, serial, batch, iface_ip=iface, log=LOG, info=info)
+            Bridge.record_sd_run(self, "backfill", len(batch), len(got), info)
+            if info.get("listed"):
+                # A try only counts once the camera answered the listing: a session that never came up
+                # says nothing about the visits, and must not use up their tries.
+                for trace_id, _ in batch:
+                    if trace_id not in got:
+                        self.tracker.set_field(serial, trace_id, "sd_tries",
+                                               int(by_trace.get(trace_id, {}).get("sd_tries") or 0) + 1)
             if Bridge._save_sd_clips(self, serial, got):
                 self.publish_clip_storage()
+
+    def record_sd_run(self, kind: str, asked: int, pulled: int, info: dict, now: float | None = None) -> dict:
+        """Count one SD card run for the day (counts only: no ids, names or addresses) and publish them."""
+        now = time.time() if now is None else now
+        if pulled >= asked:
+            outcome = "ok"
+        elif info.get("error"):
+            outcome = info["error"]
+        elif info.get("blocked"):
+            outcome = "stalled"
+        else:
+            outcome = "partial" if pulled else "nothing pulled"
+        st = getattr(self.tracker, "sd_stats", None)
+        if st is None:
+            return {}
+        day = self.tracker.day_of(now)
+        d = st.setdefault("days", {}).setdefault(day, {"runs": 0, "complete": 0, "asked": 0, "pulled": 0,
+                                                       "tests": 0, "outcomes": {}})
+        d["runs"] += 1
+        d["tests"] += kind == "test"
+        d["complete"] += outcome == "ok"
+        d["asked"] += asked
+        d["pulled"] += pulled
+        d["outcomes"][outcome] = d["outcomes"].get(outcome, 0) + 1
+        for key in ("list_retries", "blocked"):
+            if info.get(key):
+                d[key] = d.get(key, 0) + int(info[key])
+        for old in sorted(st["days"])[:-SD_STATS_DAYS]:
+            del st["days"][old]
+        st["last"] = {"time": datetime.fromtimestamp(now, self.tz).isoformat(timespec="seconds"), "kind": kind,
+                      "asked": asked, "pulled": pulled, "outcome": outcome,
+                      "sessions": int(info.get("sessions") or 0)}
+        self.tracker.dirty = True
+        LOG.info("SD %s: %d of %d clip(s) (%s); today %d of %d from %d run(s)", kind, pulled, asked, outcome,
+                 d["pulled"], d["asked"], d["runs"])
+        Bridge.publish_sd_stats(self, now)
+        return st["last"]
+
+    def publish_sd_stats(self, now: float | None = None) -> None:
+        if not getattr(self, "base", None):
+            return
+        st = self.tracker.sd_stats
+        days = st.get("days") or {}
+        today = days.get(self.tracker.day_of(time.time() if now is None else now)) or \
+            {"runs": 0, "complete": 0, "asked": 0, "pulled": 0, "tests": 0, "outcomes": {}}
+        self.pub(f"{self.base}/sd", {**today, "last": st.get("last"),
+                                     "days": [{"date": k, **v} for k, v in sorted(days.items())[-SD_STATS_DAYS:]]})
 
     def _save_sd_clips(self, serial: str, got: dict) -> int:
         """Save clips fetched from the card over the existing ones; returns how many were saved."""
@@ -544,8 +638,12 @@ class Bridge:
                 tmp.unlink(missing_ok=True)
             if not secs:
                 continue
+            for jobs in (getattr(self.clips, "pending", None), getattr(self.clips, "rechecks", None)):
+                if jobs is not None:
+                    jobs.pop(trace_id, None)   # the card's clip is whole: no cloud job may overwrite it
             self.tracker.set_field(serial, trace_id, "clip_seconds", secs)
             self.tracker.set_field(serial, trace_id, "clip_url", self.clips.url_for(trace_id))
+            self.tracker.set_field(serial, trace_id, "clip_src", "sd")
             LOG.info("SD backfill: %s now %.1f s from the card", trace_id, secs)
             saved += 1
         return saved
@@ -595,7 +693,9 @@ class Bridge:
                         LOG.info("SD test: camera %s has no card", serial)
                         continue
                     LOG.info("SD test: fetching the newest %d clip(s) from camera %s's card", len(batch), serial)
-                    got = fetch_sd_clips(self.api, serial, batch, iface_ip=iface, log=LOG)
+                    info: dict = {}
+                    got = fetch_sd_clips(self.api, serial, batch, iface_ip=iface, log=LOG, info=info)
+                    Bridge.record_sd_run(self, "test", len(batch), len(got), info)
                     saved = Bridge._save_sd_clips(self, serial, got)
                     LOG.info("SD test: camera %s gave %d of %d clip(s)", serial, saved, len(batch))
                     result["cameras"] += 1
@@ -647,6 +747,8 @@ class Bridge:
                 LOG.info("Clip audit %s skipped: the bridge did not see the whole day", day)
         self.tracker.dirty = True
         self.publish_clip_storage()
+        if clip_mode(self.opts) != "cloud_only":
+            self.publish_sd_stats(now)   # a new day starts at zero
 
     def _on_refetch_hours(self, client, userdata, msg) -> None:
         hours = hours_from(msg.payload, self.refetch_hours)
@@ -687,7 +789,8 @@ class Bridge:
                 self.tracker.refresh(events)
                 urls = {e.trace_id: e.video_url for e in events}
                 visits = [(r["trace_id"], urls.get(r["trace_id"], ""))
-                          for r in self.tracker.newest(self.budget.cap) if r["timestamp"] >= start]
+                          for r in self.tracker.newest(self.clip_keep(now))
+                          if r["timestamp"] >= start and r.get("clip_src") != "sd"]   # card clips are whole
                 counts = self.clips.refetch(visits)
                 self.last_refetch = {"time": datetime.fromtimestamp(now, self.tz).isoformat(timespec="seconds"),
                                      "hours": hours, **counts}
@@ -710,7 +813,7 @@ class Bridge:
             free = None
         st = self.budget.state
         self.pub(f"{self.base}/clips", {
-            "size_mb": round(size / 1024 ** 2, 1), "count": len(files), "limit": self.budget.cap,
+            "size_mb": round(size / 1024 ** 2, 1), "count": len(files), "limit": self.budget.cap, "keeping": self.clip_keep(),
             "minimum": self.budget.minimum, "maximum": self.budget.maximum,
             "full_streak": st.get("full_streak", 0), "light_streak": st.get("light_streak", 0),
             "today_visits": self.tracker.daily.get(self.tracker.day_of(time.time()), 0),
@@ -863,13 +966,13 @@ class Bridge:
                          f" ({ev.confidence:.0f}%)" if ev.confidence else "", rec["time"])
                 self.handle_image(rec, publish=True)
                 self.publish_live_event(rec)
-                if self.clips and self.clip_mode() != "sd_only":
+                if self.clips:   # with sd_only the cloud clip stands in until the card's full clip replaces it
                     self.clips.queue(ev.serial, ev.trace_id, rec.get("video_url", ""),  # made at the end of the poll
                                      rec.get("period"), rec["timestamp"])
         if bootstrap:
             for serial, rec in newest.items():  # show the newest picture once, no event/motion
                 self.handle_image(rec, publish=True)
-        if self.clips and self.clip_mode() != "sd_only":  # cloud clips for recent visits
+        if self.clips:  # cloud clips for recent visits (stand-ins with sd_only)
             for serial in self.tracker.cameras:
                 for rec in self.tracker.recent(serial, min(RECENT_IN_ATTRIBUTES, self.budget.cap)):
                     if not rec.get("clip_url"):
@@ -1026,6 +1129,8 @@ class Bridge:
             self.ensure_discovery(serial)
             self.publish_camera_state(serial, time.time())
         self.publish_clip_storage()
+        if self.clips and clip_mode(self.opts) != "cloud_only":
+            self.publish_sd_stats()
         failures = 0
         while not self.stop.is_set():
             wait = interval
@@ -1040,7 +1145,7 @@ class Bridge:
             except AuthError as err:
                 failures += 1
                 self.last_error = str(err)
-                LOG.error("Vicohome login problem: %s", err)
+                LOG.error("%s login problem: %s", self.api.provider.capitalize(), err)
                 self.publish_bridge("login error")
                 wait = max(interval, 900)  # don't hammer the login endpoint
             except (VicohomeError, requests.RequestException, ValueError) as err:
@@ -1065,14 +1170,21 @@ class Bridge:
 
 
 def sd_tuning(opts: dict) -> None:
-    """Pass the SD link settings to sdfetch (sd_rx_window_kb, sd_nat_candidate, sd_send_audio)."""
+    """Pass the SD link settings to sdfetch (sd_rx_window_kb, sd_chunk_kb, sd_nat_candidate, sd_send_audio,
+    sd_delayed_ack)."""
     import sdfetch
     try:
         sdfetch.RX_WINDOW_KB[0] = max(64, min(4096, int(opts.get("sd_rx_window_kb") or 1024)))
     except (TypeError, ValueError):
         sdfetch.RX_WINDOW_KB[0] = 1024
+    try:
+        chunk = int(opts.get("sd_chunk_kb") or 0)
+        sdfetch.CHUNK_KB[0] = max(64, min(4096, chunk)) if chunk > 0 else 0
+    except (TypeError, ValueError):
+        sdfetch.CHUNK_KB[0] = 0
     sdfetch.NAT_CANDIDATE[0] = bool(opts.get("sd_nat_candidate", True))
     sdfetch.SEND_AUDIO[0] = bool(opts.get("sd_send_audio", True))
+    sdfetch.SACK_EVERY[0] = 2 if opts.get("sd_delayed_ack", True) else 1
 
 
 def main() -> None:

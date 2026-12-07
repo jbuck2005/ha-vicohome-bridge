@@ -4,11 +4,14 @@ Polls the Vicohome cloud for your bird-feeder cameras and publishes them to Home
 over MQTT (with discovery). Needs the Mosquitto broker add-on and the MQTT integration.
 
 ## Setup
-1. Use a **separate Vicohome account** shared from the main one (the Vicohome app lets you
+1. Use a **separate account** shared from the main one (the Vicohome and Birdnee apps both let you
    share a camera). Logging in here can sign that account out of the phone app.
-2. Fill in `email` and `password`, start the add-on, and watch the log for `MQTT connected`
-   and `new event(s) (initial history load)`.
-3. Only run ONE bridge per Vicohome account (stop any other Vicohome add-on).
+2. Choose `provider` (`vicohome` or `birdnee` — match the app your account was created in), fill in
+   `email` and `password`, start the add-on, and watch the log for `MQTT connected` and
+   `new event(s) (initial history load)`.
+3. Only run ONE bridge per camera account (stop any other Vicohome add-on).
+
+This project has no connection with Vicohome or Birdnee.
 
 ## Entities (per camera, e.g. "Bird Cam")
 | Entity | What it is |
@@ -25,8 +28,9 @@ over MQTT (with discovery). Needs the Mosquitto broker add-on and the MQTT integ
 ## Options
 | Option | Default | |
 |---|---|---|
-| `email`, `password` | | The Vicohome account (see Setup). Never logged. |
-| `region` | us | `us` or `eu`: the Vicohome cloud region of the account. |
+| `provider` | vicohome | `vicohome` or `birdnee`: the app the account was created in (`birdnee` is for Birdnee feeder cameras such as the CG625-BD2). |
+| `email`, `password` | | The Vicohome or Birdnee account (see Setup). Never logged. |
+| `region` | us | `us` or `eu`: the cloud region of the account. |
 | `api_base_override` | | Leave empty. Only for testing against another API server. |
 | `poll_interval` | 60 | Seconds between cloud polls (30-3600). |
 | `bootstrap_hours` | 24 | History loaded on the very first start (no events fired for it). |
@@ -36,11 +40,13 @@ over MQTT (with discovery). Needs the Mosquitto broker add-on and the MQTT integ
 | `retention_days` | 30 | Delete saved snapshots older than this (0 = keep forever). |
 | `motion_seconds` | 60 | How long the motion sensor stays on. |
 | `save_clips` | true | Turn each visit's clip into an MP4 in `/config/www/<clip_folder>/`, linked as `clip_url` (`/local/...`). |
-| `clip_source` | cloud_first | `cloud_first`: cloud, falling back to the SD card when a cloud clip is incomplete. `sd_only`: always from the SD card (the cloud is still used for events and snapshots). `cloud_only`: never use the card. |
+| `clip_source` | cloud_first | `cloud_first`: cloud, falling back to the SD card when a cloud clip is incomplete. `sd_only`: from the SD card, with the cloud clip as a stand-in until the card's clip arrives. `cloud_only`: never use the card. |
 | `sd_fetch_hours` | 1 | How often the camera may be woken to pull SD clips (1-24 h). Higher = fewer wakes, longer battery life, later SD clips. No effect with `cloud_only`. |
 | `sd_rx_window_kb` | 1024 | Troubleshooting (64-4096). How much of an SD clip the camera may send before it waits for the bridge's acknowledgements (default 1024 kB). A smaller value, such as 128, sends the clip in smaller bursts. |
+| `sd_chunk_kb` | 0 | Troubleshooting. 0: each SD clip in one request. 64-4096: ask for the clip in byte ranges of this many kB, one after another, which may get past stalls that hit long transfers part-way. |
 | `sd_nat_candidate` | on | Troubleshooting. Without host networking, offer the camera the LAN address it saw us at last time (learnt automatically and kept in the add-on's `/data`), instead of the add-on network's private address. |
 | `sd_send_audio` | on | Troubleshooting. On: the SD card link sends the camera a silent audio stream. Off: it offers two-way audio like the phone app but sends nothing. |
+| `sd_delayed_ack` | on | Troubleshooting. On: the SD card link acknowledges every second packet or after 200 ms, like the phone app. Off: one acknowledgement per packet. |
 | `visit_source` | cloud | `cloud`: visits come from the cloud's event list, with species. `sd_poll`: the bridge reads the camera's SD card every `sd_poll_minutes` and each new recording is a visit, with its clip and snapshot from the card but no species. See below. |
 | `sd_poll_minutes` | 60 | With `sd_poll`, minutes between card reads (15-1440). Each read wakes the camera. |
 | `clips_to_keep` | 60 | Starting AND minimum clip limit (newest N clips kept, about 3 MB each). |
@@ -90,9 +96,10 @@ network (the same path the app uses). `clip_source` chooses how it is used:
 
 - **`cloud_first`** (default): clips come from the cloud; when the cloud marks a visit incomplete and the camera
   has a card, the bridge pulls the full recording from the card and replaces the short clip.
-- **`sd_only`**: clips always come from the card. The cloud is still polled for the bird events and snapshots,
-  but the clip video is taken from the card. A clip appears after the next SD fetch window rather than right
-  away. If the camera has no card, no clips are saved (use `cloud_first` instead).
+- **`sd_only`**: every visit's clip is taken from the card. The cloud clip is saved straight away as a stand-in,
+  and the card's full recording replaces it after the next SD fetch window. Named birds are fetched first, then
+  the newest visits (at most 6 per wake), so on a busy day some visits keep their cloud clip. If the camera has
+  no card, or the card link fails, the visit keeps its cloud clip.
 - **`cloud_only`**: the card is never touched.
 
 **Battery note.** Every SD fetch *wakes the camera* (and briefly signs the phone app out — a camera serves one
@@ -105,8 +112,10 @@ add-on to the camera's LAN address, so the Home Assistant host must be on the ca
 ### Self-sizing clip limit (daily audit)
 Just after local midnight the bridge audits the previous day (only days it saw completely):
 - A day **fills the space** when its visits alone reach the limit (the limit couldn't hold one day).
-- **2 filled days in a row** -> the limit grows to max(limit + 30, 1.25 x the busier day), rounded up to 10,
+- **A filled day** -> the limit grows to max(limit + 30, 1.25 x that day), rounded up to 10,
   capped at `clips_max`, and only if more than 2 GB is free.
+- Until then, clips from the **last 24 hours are never pruned** on a busy day: they are kept past the limit,
+  up to `clips_max`, while more than 2 GB is free (`keeping` in `sensor.<cam>_clip_storage`).
 - **7 days in a row using at most half** of the limit -> it shrinks to 1.5 x the busiest of those days
   (never below `clips_to_keep`).
 `sensor.<cam>_clip_storage` (MB) carries count, limit, streaks, free space and the last 14 audits;
@@ -129,6 +138,12 @@ regular backfill. With `clip_source: cloud_only` there's no button and the camer
 press wakes the camera and briefly signs the phone app out, like any SD fetch. The log shows the link as it
 runs and ends with `SD test: camera ... gave N of M clip(s)`. An automation can publish a number of clips
 per camera (1 to 6) to `<base_topic>/clips/sd_test` instead.
+
+`sensor.<cam>_sd_clips_today` (Diagnostic) counts the clips pulled from the card today. Its attributes give
+today's runs, complete runs, clips asked and pulled, test presses, why runs fell short (`stalled`, `no link`,
+`listing unanswered`, `partial`, `nothing pulled`), the last run, and the same per day for the last 14 days.
+It holds counts only (no ids, names or addresses) and survives restarts, so a whole day can be judged even
+after the log has rolled over.
 
 ## Security (AppArmor)
 The add-on runs under its own AppArmor profile (`apparmor.txt`). It may run Python, ffmpeg and ffprobe,

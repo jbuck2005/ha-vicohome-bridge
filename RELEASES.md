@@ -29,6 +29,45 @@ Releasing, step by step:
 
 ---
 
+## 0.4.4 — 2026-12-07
+
+This release brings the bridge's first outside contribution: **Birdnee accounts**. It also makes sure every visit
+gets a clip when the SD card link falls short, and it moves the WebRTC stack forward.
+
+**🎉 Birdnee accounts, from the first outside contributor.** A new `provider` option signs in with a Birdnee
+account instead of a Vicohome one, for Birdnee feeder cameras such as the CG625-BD2. The bridge exchanges the
+Birdnee session for the usual camera-cloud token, and from there everything works as before: the same entities,
+visits and clips. Thank you to [@cbattlegear](https://github.com/cbattlegear), who sent it as
+[#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62), the first pull request to this project from
+outside. It's opt-in: `vicohome` stays the default, and nothing changes unless you pick `birdnee`.
+
+**Every visit gets a clip.** With `clip_source: sd_only`, a visit whose card clip didn't arrive used to get no clip
+at all. Each visit now gets its cloud clip straight away as a stand-in, and the card's full clip replaces it when
+it comes. Named birds are fetched from the card first, and clips from the last 24 hours are no longer deleted on a
+busy day.
+
+**SD card link work.** A run of changes aimed at the card link stalling part-way through a busy run: delayed
+acknowledgements like the phone app's (`sd_delayed_ack`), a fresh session when the camera never answers the card
+listing, and a new option to ask for each clip in smaller byte ranges (`sd_chunk_kb`, off by default). A new
+diagnostic sensor, `sensor.<cam>_sd_clips_today`, counts card runs and clips pulled per day and why runs fell
+short, kept for 14 days.
+
+**Newer WebRTC libraries.** aiortc 1.17.1 and aioice 0.15.1, upgraded together. This fixes the encrypted
+handshake that broke when cryptography 51 came out on 2 December.
+
+**What's proven and what isn't**
+
+- **Proven on my camera:** the Vicohome login, all entities, and SD clips pulled through the card link on this
+  build (a 2 of 2 test fetch).
+- **Not yet tested by me: the Birdnee login.** I don't have a Birdnee account, so it has only been checked by
+  its author and by the tests. If you try it, please report how it went in an issue.
+- **Not fixed: SD card clips on busy runs.** Card runs with one or two clips come through cleanly, but busy
+  afternoon runs with three to six clips still stall. On 6 December the card delivered 10 of 25 clips (2 of 8
+  runs went clean); lighter days did better (7 of 9 on 5 December, 7 of 7 on 7 December). Every visit still got
+  its cloud clip as a stand-in, so no visit went without one. `sd_chunk_kb` is there to experiment with, but it isn't proven to help yet.
+
+---
+
 ## 0.4.3 — 2026-11-21
 
 This release gets SD card clips working without host networking, which gives the add-on Home Assistant's top

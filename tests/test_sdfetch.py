@@ -105,9 +105,11 @@ def test_unanswered_consent_checks_keep_the_link_open(monkeypatch):
 
     class Pair:
         protocol, remote_addr = Proto(), ("192.0.2.9", 9)
+        stats = type("S", (), {"consent_requests_sent": 0})()
 
     class Conn:
         _nominated = {1: Pair()}
+        _pair_request = aioice.ice.Connection._pair_request   # aioice's own, as the real connection has
         remote_password = "pw"
         closed = False
 
@@ -128,6 +130,7 @@ def test_unanswered_consent_checks_keep_the_link_open(monkeypatch):
 
     asyncio.run(run())
     assert not Conn.closed
+    assert Pair.stats.consent_requests_sent >= 3 * sdfetch.CONSENT_LOG_AFTER   # counted as consent checks
 
 
 def test_clip_path_prefers_the_cameras_own_local_url():
@@ -187,7 +190,9 @@ def test_link_statistics_count_both_directions_without_addresses():
 
     sdfetch.net_reset()
     p = sdfetch.aioice.ice.StunProtocol.__new__(sdfetch.aioice.ice.StunProtocol)
-    p.receiver = type("R", (), {"data_received": lambda self, d, c: None})()
+    p.receiver = type("R", (), {"data_received": lambda self, d, c: None,
+                                 "is_paired": lambda self, p, a: True,
+                                 "pair_data_received": lambda self, p, a, n: None})()
     p.local_candidate = type("C", (), {"component": 1})()
     t = Transport()
     sdfetch._sp_cm_count(p, t)
@@ -253,6 +258,7 @@ def test_nat_address_round_trips_through_the_data_file(tmp_path, monkeypatch):
 def test_link_datagram_kinds():
     assert sdfetch._kind(b"\x00\x01" + b"\x00" * 18) == "stun"
     assert sdfetch._kind(b"\x17\xfe\xfd") == "dtls-data" and sdfetch._kind(b"\x15\xfe\xfd") == "dtls-alert"
+    assert sdfetch._kind(b"\x2c\x00\x01") == "dtls13-data"   # DTLS 1.3 unified header
     assert sdfetch._kind(bytes([0x81, 205]) + b"\x00" * 10) == "rtcp-nack"
     assert sdfetch._kind(bytes([0x80, 96]) + b"\x00" * 10) == "rtp"
     assert sdfetch._kind(b"") == "empty" and sdfetch._kind(b"\xff") == "other"
@@ -331,6 +337,53 @@ def test_a_blocking_recording_gets_the_rest_a_fresh_session(monkeypatch):
     assert gets == [(1, "/dl/bad"), (2, "/dl/good"), (2, "/vid/bad")]
 
 
+def _listing_tunnel(answers, gets, sessions):
+    class FakeTunnel:
+        def __init__(self, *a):
+            self.stalled = False
+            sessions.append(self)
+
+        async def connect(self): pass
+        async def prepare(self, frame_wait=35): self.frame_wait = frame_wait
+        async def close(self): pass
+        async def list_segments(self, lo, hi): return answers[len(sessions) - 1]
+
+        async def fetch(self, name, timeout, path):
+            gets.append((len(sessions), path))
+            return b"mp4:" + name.encode()
+    return FakeTunnel
+
+
+def test_an_unanswered_listing_gets_a_fresh_session(monkeypatch):
+    import asyncio
+    seg = [{"name": "a.mp4", "timestamp": 1000, "period": 20, "path": "/dl/a", "paths": [("downloadUrl", "/dl/a")]}]
+    sessions, gets, info = [], [], {}
+    monkeypatch.setattr(sdfetch, "_Tunnel", _listing_tunnel([None, seg], gets, sessions))
+    out = asyncio.run(sdfetch._run(None, "S", [("va", 1000)], None, 30, logging.getLogger("t"), info))
+    assert out == {"va": b"mp4:a.mp4"}
+    assert len(sessions) == 2 and gets == [(2, "/dl/a")]
+    assert sessions[1].frame_wait == 35          # the fresh session waits for the camera like the first
+    assert info.get("listed") is True
+
+
+def test_a_listing_retry_leaves_the_blocked_clip_session(monkeypatch):
+    import asyncio
+    sessions, gets, info = [], [], {}
+    monkeypatch.setattr(sdfetch, "_Tunnel", _listing_tunnel([None, None, None], gets, sessions))
+    out = asyncio.run(sdfetch._run(None, "S", [("va", 1000)], None, 30, logging.getLogger("t"), info))
+    assert out == {} and gets == []
+    assert len(sessions) == 1 + sdfetch.LIST_RETRIES   # one retry, then the hourly run tries again
+    assert "listed" not in info                        # an unanswered listing uses up no tries
+
+
+def test_an_empty_card_is_not_retried(monkeypatch):
+    import asyncio
+    sessions, gets, info = [], [], {}
+    monkeypatch.setattr(sdfetch, "_Tunnel", _listing_tunnel([[], []], gets, sessions))
+    assert asyncio.run(sdfetch._run(None, "S", [("va", 1000)], None, 30, logging.getLogger("t"), info)) == {}
+    assert len(sessions) == 1 and info.get("listed") is True
+
+
 def test_clip_paths_lists_every_local_form():
     item = {"downloadUrl": "/dc/download/mp4/a.mp4?sn=S", "videoUrl": "https://cloud.example/x.mp4"}
     assert sdfetch._clip_paths(item, "a.mp4", "S") == [("downloadUrl", "/dc/download/mp4/a.mp4?sn=S"),
@@ -363,3 +416,208 @@ def test_peer_out_fields_name_keys_not_values():
     assert f({"method": "PEER_OUT", "senderClientId": "CAM1", "name": "phone"}, "CAM1") == \
         (["name", "senderClientId"], ["senderClientId"])
     assert f({"method": "PEER_OUT"}, "CAM1") == ([], [])
+
+def test_a_stalled_clip_gets_a_fresh_acknowledgement_before_a_new_request(monkeypatch):
+    import asyncio
+
+    class Sctp:
+        _sent_queue = []
+        _sack_misordered = set()
+        sent = 0
+
+    async def fake_sack(self):
+        Sctp.sent += 1
+
+    monkeypatch.setattr(sdfetch, "_sctp_sack", fake_sack)
+
+    class Pc:
+        sctp = Sctp()
+        iceConnectionState = "completed"
+
+    sdfetch.net_reset()
+    t = tunnel()
+    t.pc = Pc()
+    t.rx = [frame(0x12, 3, 0, b'{"contentLength":10}'), frame(0x16, 3, 1, b"abc")]
+    monkeypatch.setattr(sdfetch, "NUDGE_AFTER_S", 0.2)
+    d = asyncio.run(t._wait(3, 0.8, label="x.mp4", stall_s=5))
+    assert bytes(d["body"]) == b"abc" and Sctp.sent == 1   # one nudge per stall, not one per poll
+
+
+def test_a_camera_that_goes_silent_ends_the_session(monkeypatch):
+    import asyncio
+    import time as _t
+
+    class Pc:
+        sctp = None
+        iceConnectionState = "completed"
+
+    sdfetch.net_reset()
+    sdfetch.NET["last_in"] = _t.time() - 30
+    t = tunnel()
+    t.pc = Pc()
+    assert asyncio.run(t._wait(3, 10, label="x.mp4")) is None
+    assert t.stalled is True
+
+
+def test_resent_chunks_are_counted_for_the_whole_session():
+    sdfetch.net_reset()
+    s = type("S", (), {})()
+    s._last_received_tsn, s._sack_misordered, s._sack_duplicates = 10, set(), []
+    assert sdfetch.RTCSctpTransport._mark_received(s, 10) is True     # already had it
+    assert sdfetch.RTCSctpTransport._mark_received(s, 11) is False
+    assert sdfetch.NET["rtx"] == 1 and "resent to us 1" in sdfetch.net_stats(type("P", (), {"sctp": s})())
+
+
+def test_signalling_stage_text_has_counts_not_ids():
+    text = sdfetch.stage_text({"auth": "ok", "join": "ok", "peer_in": 1, "offers": 2, "answer": False,
+                               "candidates": 0, "peer_out": 1})
+    assert text == "auth ok, join ok, peer-in 1, offers 2, no answer, 0 candidate(s), peer-out 1"
+
+
+def test_delayed_ack_every_second_packet_and_at_once_on_a_gap(monkeypatch):
+    import asyncio
+    sent = []
+
+    async def fake_sack(self):
+        sent.append(1)
+        self._sack_needed = False
+
+    monkeypatch.setattr(sdfetch, "_sctp_sack", fake_sack)
+    sdfetch.net_reset()
+
+    async def run():
+        s = type("S", (), {})()
+        s._sack_misordered, s._sack_duplicates, s._sack_needed = set(), [], True
+        s._loop = asyncio.get_running_loop()
+        await sdfetch._sctp_sack_delayed(s)           # first packet: wait for a second one
+        assert sent == []
+        await sdfetch._sctp_sack_delayed(s)           # second packet: acknowledge both
+        assert sent == [1]
+        s._sack_needed = True
+        await sdfetch._sctp_sack_delayed(s)           # a lone packet is acknowledged by the timer
+        await asyncio.sleep(sdfetch.SACK_DELAY_S + 0.1)
+        assert sent == [1, 1]
+        s._sack_needed, s._sack_misordered = True, {5}
+        await sdfetch._sctp_sack_delayed(s)           # a gap: at once
+        assert sent == [1, 1, 1]
+    asyncio.run(run())
+    assert sdfetch.NET["sacks"] == 3
+
+
+def test_delayed_ack_option(monkeypatch):
+    import bridge
+    bridge.sd_tuning({"sd_delayed_ack": False})
+    assert sdfetch.SACK_EVERY[0] == 1
+    bridge.sd_tuning({})
+    assert sdfetch.SACK_EVERY[0] == 2
+
+
+def test_run_reports_sessions_blocks_and_retries(monkeypatch):
+    import asyncio
+    seg = [{"name": "a.mp4", "timestamp": 1000, "period": 20, "path": "/dl/a", "paths": [("downloadUrl", "/dl/a")]}]
+    sessions, gets, info = [], [], {}
+    monkeypatch.setattr(sdfetch, "_Tunnel", _listing_tunnel([None, seg], gets, sessions))
+    asyncio.run(sdfetch._run(None, "S", [("va", 1000)], None, 30, logging.getLogger("t"), info))
+    assert (info["sessions"], info["list_retries"], info["blocked"]) == (2, 1, 0) and "error" not in info
+    sessions.clear(); info = {}
+    monkeypatch.setattr(sdfetch, "_Tunnel", _listing_tunnel([None, None], gets, sessions))
+    asyncio.run(sdfetch._run(None, "S", [("va", 1000)], None, 30, logging.getLogger("t"), info))
+    assert info["error"] == "listing unanswered"
+
+
+def _chunk_tunnel(data, cut=None, honour=True, past_end="416", declares="file"):
+    """A tunnel whose camera answers closed ranges, optionally stalling after `cut` bytes of the first answer.
+    declares: "file" (what the real camera does: the whole file's length whatever the range) or "range"
+    (plain HTTP: the range's own length). past_end: what a range past the end gets ("416" or "empty")."""
+    t = tunnel()
+    sent = []
+
+    def send_http(method, path, headers=None, body=""):
+        lo, hi = [h for h in headers if h.startswith("Range:")][0].split("=")[1].split("-")
+        sent.append((int(lo), int(hi)))
+        return len(sent)
+
+    async def wait(sid, timeout, label=None, stall_s=None, want=None):
+        lo, hi = sent[sid - 1] if honour else (0, len(data) - 1)
+        if lo >= len(data):
+            if past_end == "416":
+                return {"status": b'{"httpCode":416,"contentLength":0}', "body": bytearray(), "end": True}
+            return {"status": b'{"httpCode":206,"contentLength":0}', "body": bytearray(), "end": True}
+        part = data[lo:hi + 1]
+        body = part[:cut] if (cut and sid == 1 and stall_s is not None) else part
+        length = len(data) if declares == "file" else len(part)
+        return {"status": ('{"httpCode":206,"contentLength":%d}' % length).encode(), "body": bytearray(body),
+                "end": False}
+
+    t._send_http, t._wait = send_http, wait
+    return t, sent
+
+
+def test_chunked_fetch_with_the_camera_declaring_the_whole_file():
+    import asyncio
+    data = bytes(range(256)) * 10          # 2560 bytes
+    sdfetch.CHUNK_KB[0] = 1
+    try:
+        t, sent = _chunk_tunnel(data)
+        assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        assert sent == [(0, 1023), (1024, 2047), (2048, 2559)]   # the last range stops at the file's end
+    finally:
+        sdfetch.CHUNK_KB[0] = 0
+
+
+def test_chunked_fetch_with_plain_http_range_lengths():
+    import asyncio
+    data = bytes(range(256)) * 10
+    sdfetch.CHUNK_KB[0] = 1
+    try:
+        t, sent = _chunk_tunnel(data, declares="range")
+        assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        assert sent == [(0, 1023), (1024, 2047), (2048, 3071)]
+        for past_end in ("416", "empty"):             # a whole number of ranges ends one request past the end
+            t, sent = _chunk_tunnel(b"y" * 2048, declares="range", past_end=past_end)
+            assert asyncio.run(t.fetch("c.mp4", 30)) == b"y" * 2048
+            assert sent == [(0, 1023), (1024, 2047), (2048, 3071)]
+    finally:
+        sdfetch.CHUNK_KB[0] = 0
+
+
+def test_chunked_fetch_resumes_a_stalled_range():
+    import asyncio
+    data = bytes(range(256)) * 6           # 1536 bytes
+    sdfetch.CHUNK_KB[0] = 1
+    try:
+        t, sent = _chunk_tunnel(data, cut=300)
+        assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        assert sent == [(0, 1023), (300, 1323), (1324, 1535)]
+    finally:
+        sdfetch.CHUNK_KB[0] = 0
+
+
+def test_chunked_fetch_takes_the_whole_file_when_the_range_is_ignored():
+    import asyncio
+    data = b"z" * 3000
+    sdfetch.CHUNK_KB[0] = 1
+    try:
+        t, sent = _chunk_tunnel(data, honour=False)
+        assert asyncio.run(t.fetch("c.mp4", 30)) == data
+        assert len(sent) == 1
+    finally:
+        sdfetch.CHUNK_KB[0] = 0
+
+
+def test_wait_returns_once_the_wanted_bytes_are_in():
+    import asyncio
+    t = tunnel()
+    t.rx = [frame(0x12, 7, 0, b'{"httpCode":206,"contentLength":5000}'), frame(0x16, 7, 1, b"a" * 1024)]
+    d = asyncio.run(t._wait(7, 2, want=1024))
+    assert len(d["body"]) == 1024
+
+
+def test_chunk_option_is_clamped_and_zero_turns_it_off():
+    import bridge
+    bridge.sd_tuning({"sd_chunk_kb": 10})
+    assert sdfetch.CHUNK_KB[0] == 64
+    bridge.sd_tuning({"sd_chunk_kb": 0})
+    assert sdfetch.CHUNK_KB[0] == 0
+    bridge.sd_tuning({"sd_chunk_kb": "junk"})
+    assert sdfetch.CHUNK_KB[0] == 0

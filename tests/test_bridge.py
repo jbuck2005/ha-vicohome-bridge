@@ -46,6 +46,7 @@ def _fake_bridge(mode, hours, card=True):
 
 def test_clip_source_and_sd_fetch_defaults():
     o = bridge.load_options()
+    assert o["provider"] == "vicohome"
     assert o["clip_source"] == "cloud_first" and o["sd_fetch_hours"] == 1
 
 
@@ -58,10 +59,10 @@ def test_sd_only_fetches_every_visit_and_respects_the_interval(monkeypatch):
             {"serial": "cam", "trace_id": "v2", "timestamp": now - 3600}]
     b = _fake_bridge("sd_only", 6)
     bridge.Bridge.sd_backfill(b, now, recs, {})
-    assert calls == [("cam", ["v1", "v2"])]            # the card is the source for every visit
+    assert calls == [("cam", ["v2", "v1"])]            # every visit, newest first
     assert b._next_sd_fetch == now + 6 * 3600          # window advanced by sd_fetch_hours
     bridge.Bridge.sd_backfill(b, now + 60, recs, {})   # before the window reopens: no second wake
-    assert calls == [("cam", ["v1", "v2"])]
+    assert calls == [("cam", ["v2", "v1"])]
 
 
 def test_cloud_only_never_wakes_the_camera(monkeypatch):
@@ -119,3 +120,92 @@ def test_sd_test_never_wakes_a_cloud_only_camera(monkeypatch):
     b.lock = threading.Lock()
     b.tracker = types.SimpleNamespace(newest=lambda n: [{"serial": "cam", "trace_id": "v1", "timestamp": 0}])
     assert bridge.Bridge.sd_test(b, 2) is None and calls == []
+
+
+def test_sd_only_tries_birds_first_and_replaces_cloud_stand_ins(monkeypatch, tmp_path):
+    calls, kws = [], []
+    monkeypatch.setattr(sdfetch, "fetch_sd_clips",
+                        lambda api, serial, visits, **kw: (calls.append([t for t, _ in visits]), kws.append(kw), {})[2])
+    now = 1_000_000.0
+    have = tmp_path / "stand_in.mp4"
+    have.write_bytes(b"x")
+    card = tmp_path / "card.mp4"
+    card.write_bytes(b"x")
+    recs = [{"serial": "cam", "trace_id": f"u{i}", "timestamp": now - 600 - i, "bird": "Unidentified"}
+            for i in range(8)]
+    recs += [{"serial": "cam", "trace_id": "jay", "timestamp": now - 9000, "bird": "Blue Jay"},
+             {"serial": "cam", "trace_id": "stand_in", "timestamp": now - 700, "bird": "Unidentified",
+              "clip_src": "cloud", "clip_seconds": 8},
+             {"serial": "cam", "trace_id": "card", "timestamp": now - 650, "bird": "Cardinal",
+              "clip_src": "sd", "clip_seconds": 30}]
+    b = _fake_bridge("sd_only", 1)
+    b.clips.path_for = lambda t: tmp_path / (t + ".mp4")
+    bridge.Bridge.sd_backfill(b, now, recs, {})
+    batch = calls[0]
+    assert batch[0] == "jay"                  # a named bird goes first, however old
+    assert "card" not in batch                # the card's clip is already whole
+    assert len(batch) == bridge.SD_MAX_PER_CYCLE
+    assert "info" in kws[0]
+
+
+def test_sd_tries_only_count_when_the_camera_listed_its_card(monkeypatch):
+    seen = {}
+    b = _fake_bridge("sd_only", 1)
+    b.tracker = types.SimpleNamespace(set_field=lambda s, t, k, v: seen.__setitem__((t, k), v))
+    recs = [{"serial": "cam", "trace_id": "v1", "timestamp": 0}]
+    monkeypatch.setattr(sdfetch, "fetch_sd_clips", lambda *a, **kw: {})   # no link: never listed
+    bridge.Bridge.sd_backfill(b, 1000.0, recs, {})
+    assert ("v1", "sd_tries") not in seen
+    monkeypatch.setattr(sdfetch, "fetch_sd_clips", lambda *a, info, **kw: (info.update(listed=True), {})[1])
+    b._next_sd_fetch = 0.0
+    bridge.Bridge.sd_backfill(b, 1000.0, recs, {})
+    assert seen[("v1", "sd_tries")] == 1
+
+
+def test_clip_keep_holds_a_busy_days_clips(tmp_path, monkeypatch):
+    from collections import namedtuple
+    now = 1_000_000.0
+    recs = [{"trace_id": f"t{i}", "timestamp": now - i * 300} for i in range(400)]   # 289 in the last 24 h (both ends)
+    b = types.SimpleNamespace(budget=types.SimpleNamespace(cap=150, maximum=600),
+                              tracker=types.SimpleNamespace(newest=lambda n: recs[:n]),
+                              clips=types.SimpleNamespace(folder=tmp_path / "clips"))
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(bridge.shutil, "disk_usage", lambda p: usage(0, 0, 50 * 1024 ** 3))
+    assert bridge.Bridge.clip_keep(b, now) == 289          # every visit of the last 24 hours
+    b.budget.maximum = 200
+    assert bridge.Bridge.clip_keep(b, now) == 200          # never past clips_max
+    b.budget.maximum = 600
+    monkeypatch.setattr(bridge.shutil, "disk_usage", lambda p: usage(0, 0, 1024 ** 3))
+    assert bridge.Bridge.clip_keep(b, now) == 150          # low disk: the limit holds
+    b.budget.cap = 300
+    assert bridge.Bridge.clip_keep(b, now) == 300          # a quiet day: just the limit
+
+
+def test_sd_runs_are_counted_per_day_without_ids():
+    from zoneinfo import ZoneInfo
+    from tracker import Tracker
+    import json, tempfile, os
+    path = os.path.join(tempfile.mkdtemp(), "state.json")
+    tz = ZoneInfo("UTC")
+    published = []
+    b = types.SimpleNamespace(tracker=Tracker(path, tz), tz=tz, base="vicohome",
+                              pub=lambda topic, payload, retain=True: published.append((topic, payload)))
+    now = 1_800_000_000.0
+    bridge.Bridge.record_sd_run(b, "backfill", 6, 6, {"sessions": 1, "listed": True}, now)
+    bridge.Bridge.record_sd_run(b, "backfill", 6, 0, {"sessions": 2, "blocked": 1, "error": "no link"}, now + 60)
+    bridge.Bridge.record_sd_run(b, "test", 2, 1, {"sessions": 1, "blocked": 1}, now + 120)
+    last = bridge.Bridge.record_sd_run(b, "backfill", 6, 0, {"sessions": 2, "list_retries": 1,
+                                                              "error": "listing unanswered"}, now + 180)
+    day = b.tracker.sd_stats["days"][b.tracker.day_of(now)]
+    assert (day["runs"], day["complete"], day["asked"], day["pulled"], day["tests"]) == (4, 1, 20, 7, 1)
+    assert day["outcomes"] == {"ok": 1, "no link": 1, "stalled": 1, "listing unanswered": 1}
+    assert day["blocked"] == 2 and day["list_retries"] == 1
+    assert last["outcome"] == "listing unanswered" and last["sessions"] == 2
+    topic, payload = published[-1]
+    assert topic == "vicohome/sd" and payload["pulled"] == 7 and payload["days"][-1]["runs"] == 4
+    b.tracker.save()                                   # the counts survive a restart
+    assert Tracker(path, tz).sd_stats["days"][b.tracker.day_of(now)]["pulled"] == 7
+    for i in range(20):                                # only the last two weeks are kept
+        bridge.Bridge.record_sd_run(b, "backfill", 1, 1, {}, now + 86400 * (i + 1))
+    assert len(b.tracker.sd_stats["days"]) == bridge.SD_STATS_DAYS
+    assert "serial" not in json.dumps(b.tracker.sd_stats)

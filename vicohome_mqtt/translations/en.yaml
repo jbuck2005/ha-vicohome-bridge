@@ -1,13 +1,18 @@
 configuration:
+  provider:
+    name: Account provider
+    description: >-
+      App the account was created in: vicohome (default) or birdnee (for Birdnee feeder cameras
+      such as the CG625-BD2 that sign in through the Birdnee app).
   email:
-    name: Vicohome email
-    description: Email of the Vicohome account to poll. Use a separate account the camera is shared with.
+    name: Account email
+    description: Email of the Vicohome or Birdnee account to poll. Use a separate account the camera is shared with.
   password:
-    name: Vicohome password
+    name: Account password
     description: Password of that account. Never logged.
   region:
     name: Region
-    description: Vicohome cloud region of the account.
+    description: Cloud region of the account (us or eu).
   api_base_override:
     name: API base URL override
     description: Leave empty. Only for testing against another API server.
@@ -36,8 +41,8 @@ configuration:
     name: Clip source
     description: >-
       Where clips come from. cloud_first: the cloud, falling back to the camera's SD card when the cloud
-      uploaded only part of a clip. sd_only: always from the SD card (the cloud is still used for the
-      bird events and snapshots). cloud_only: the cloud only, never the card.
+      uploaded only part of a clip. sd_only: from the SD card, with the cloud clip as a stand-in until
+      the card's full clip arrives (named birds first). cloud_only: the cloud only, never the card.
   sd_fetch_hours:
     name: SD fetch interval (hours)
     description: >-
@@ -50,6 +55,12 @@ configuration:
       Troubleshooting. How much of an SD clip the camera may send before it waits for the bridge's
       acknowledgements (64-4096, default 1024). A smaller value such as 128 sends the clip in smaller
       bursts. Leave it at 1024 unless SD clips stall.
+  sd_chunk_kb:
+    name: SD request size (kB)
+    description: >-
+      Troubleshooting. 0 (default) asks the camera for each SD clip in one request. A size such as 512 asks
+      for it in byte ranges of that size, one after another (64-4096 kB), which may get past stalls that hit
+      long transfers part-way.
   sd_nat_candidate:
     name: SD link through NAT
     description: >-
@@ -61,6 +72,11 @@ configuration:
     description: >-
       On (default): the SD card link sends the camera a silent audio stream (about 50 packets a second),
       as the bridge always has. Off: it offers two-way audio like the phone app but sends nothing.
+  sd_delayed_ack:
+    name: SD link delayed acknowledgements
+    description: >-
+      On (default): while a clip comes off the card, the bridge acknowledges every second packet (or after
+      200 ms), like the phone app, which halves what it sends the camera. Off: one acknowledgement per packet.
       Troubleshooting only.
   visit_source:
     name: Visit source
