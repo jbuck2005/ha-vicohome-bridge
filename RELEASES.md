@@ -61,9 +61,10 @@ handshake that broke when cryptography 51 came out on 2 December.
   build (a 2 of 2 test fetch).
 - **Not yet tested by me: the Birdnee login.** I don't have a Birdnee account, so it has only been checked by
   its author and by the tests. If you try it, please report how it went in an issue.
-- **Not fixed: SD card clips on busy runs.** The card link still stalls on busy runs. The day-long test on
-  6 December scored 10 of 25 on the card. Every visit still got its cloud clip as a stand-in, so no visit went
-  without one. `sd_chunk_kb` is there to experiment with, but it isn't proven to help yet.
+- **Not fixed: SD card clips on busy runs.** Card runs with one or two clips come through cleanly, but busy
+  afternoon runs with three to six clips still stall. On 6 December the card delivered 10 of 25 clips (2 of 8
+  runs went clean); lighter days did better (7 of 9 on 5 December, 7 of 7 on 7 December). Every visit still got
+  its cloud clip as a stand-in, so no visit went without one. `sd_chunk_kb` is there to experiment with, but it isn't proven to help yet.
 
 ---
 
