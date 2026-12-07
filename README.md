@@ -63,6 +63,12 @@ Help is welcome, and so are reports from other Vicohome cameras. See [CONTRIBUTI
 to run the tests and send a pull request (into `edge`), and [SECURITY.md](SECURITY.md) to report a security
 problem privately.
 
+## Contributors
+
+🎉 Thank you to [@cbattlegear](https://github.com/cbattlegear), who sent this project's first outside pull request,
+[#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62) (December 2026): signing in with a Birdnee account,
+for Birdnee feeder cameras such as the CG625-BD2.
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
