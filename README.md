@@ -8,7 +8,9 @@ visit events, today's visit counts, battery and Wi-Fi. A ground-up Python rewrit
 [KIWIDUDE564/vicohome-bridge-addon](https://github.com/KIWIDUDE564/vicohome-bridge-addon)
 and the API work in [dydx/vico-cli](https://github.com/dydx/vico-cli).
 
-Tested with the Vicohome CG625 bird-feeder camera.
+Tested with the Vicohome CG625 bird-feeder camera. Birdnee feeder cameras (such as the CG625-BD2) can sign in
+with `provider: birdnee` since 0.4.4; that login was contributed and hasn't been tested on a real Birdnee
+account by me yet.
 
 - Add-on: [`vicohome_mqtt/`](vicohome_mqtt/) - docs in [`DOCS.md`](vicohome_mqtt/DOCS.md)
 - Example dashboard: [`dashboard/bird_cam.yaml`](dashboard/bird_cam.yaml)
@@ -38,7 +40,7 @@ and offers an update after each merge. It is a separate add-on with its own opti
 copy the options over, and stop the other one first (only one bridge per Vicohome account).
 It publishes the same MQTT topics and entities, so dashboards and automations keep working.
 
-This project has no connection with Vicohome. The dashboard assumes a camera named "Bird Cam": replace `bird_cam` with
+This project has no connection with Vicohome or Birdnee. The dashboard assumes a camera named "Bird Cam": replace `bird_cam` with
 your camera's name.
 
 ## Security rating
