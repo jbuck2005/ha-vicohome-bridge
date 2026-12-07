@@ -1,13 +1,18 @@
 configuration:
+  provider:
+    name: Account provider
+    description: >-
+      App the account was created in: vicohome (default) or birdnee (for Birdnee feeder cameras
+      such as the CG625-BD2 that sign in through the Birdnee app).
   email:
-    name: Vicohome email
-    description: Email of the Vicohome account to poll. Use a separate account the camera is shared with.
+    name: Account email
+    description: Email of the Vicohome or Birdnee account to poll. Use a separate account the camera is shared with.
   password:
-    name: Vicohome password
+    name: Account password
     description: Password of that account. Never logged.
   region:
     name: Region
-    description: Vicohome cloud region of the account.
+    description: Cloud region of the account (us or eu).
   api_base_override:
     name: API base URL override
     description: Leave empty. Only for testing against another API server.

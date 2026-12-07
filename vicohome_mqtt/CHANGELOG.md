@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the
+  CG625-BD2) sign in through Birdnee's account API and exchange that session for an A4x/Vicohome token before
+  polling devices, visits and clips as usual. Not yet proven on the camera.
 - Fix: `sd_chunk_kb` got nothing from the camera (0.4.4-dev.9). On the camera, a closed range comes back with
   just the bytes asked for, but the status frame still declares the whole file's length, so dev.8 took every
   answer for a camera that ignores ranges and gave up (0 of 2 in the first test). The first answer now gives the

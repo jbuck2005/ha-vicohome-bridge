@@ -1,5 +1,5 @@
 name: "Vicohome MQTT Bridge"
-version: "0.4.4-dev.9"
+version: "0.4.4-dev.10"
 slug: "vicohome_mqtt"
 description: "Vicohome bird-feeder cameras in Home Assistant over MQTT: newest bird, snapshot image, visit events, battery and Wi-Fi."
 url: "https://github.com/jbuck2005/ha-vicohome-bridge"
@@ -14,6 +14,7 @@ map:
   - type: homeassistant_config
     read_only: false
 options:
+  provider: "vicohome"
   email: ""
   password: ""
   region: "us"
@@ -38,6 +39,7 @@ options:
   base_topic: "vicohome_mqtt"
   log_level: "info"
 schema:
+  provider: list(vicohome|birdnee)
   email: email
   password: password
   region: list(us|eu)
