@@ -9,7 +9,9 @@ configuration:
     description: Email of the Vicohome or Birdnee account to poll. Use a separate account the camera is shared with.
   password:
     name: Account password
-    description: Password of that account. Never logged.
+    description: >-
+      Password of that account. Once it has worked, the bridge keeps it and shows "saved by the bridge" here. To
+      change it, type the new one over it and restart the add-on.
   region:
     name: Region
     description: Cloud region of the account (us or eu).

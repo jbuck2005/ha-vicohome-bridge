@@ -27,6 +27,12 @@
   commits. Clip file names and saved clips are unchanged. Not yet proven on a real camera and Home Assistant.
 - Docs: saved clips are served by Home Assistant without a login; the note now says what that means when Home
   Assistant can be reached from the internet (0.4.5-dev.6).
+- Passwords no longer stay readable in the add-on's settings (0.4.5-dev.7). Once a password has logged in, the
+  bridge saves it in its own `/data` folder and puts `saved by the bridge` in its place, for the main account,
+  every extra account and `mqtt_password`. There is nothing to do: type a password as before, and type a new one
+  over it to change it. A password that is refused is never moved, and settings that use `secrets.yaml` are left
+  alone. After this update the bridge logs in once more to check each password. Not yet proven on a real Home
+  Assistant.
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the

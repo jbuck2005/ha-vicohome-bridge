@@ -213,6 +213,8 @@ class VicohomeClient:
                                       "Content-Type": "application/json",
                                       "User-Agent": "ha-vicohome-mqtt"})
         self._token = self._load_token()
+        self._password_refused = False
+        self.password_ok = False   # this password has logged in since the start
 
     def _set_country(self, country: str) -> None:
         self.country = "EU" if country.upper() == "EU" else "US"
@@ -341,7 +343,21 @@ class VicohomeClient:
         if a4x_region in ("US", "EU"):
             self._set_country(a4x_region)
         self._token = token
+        self.password_ok = True
         self._save_token()
+
+    def password_works(self) -> bool:
+        """Whether the password is right. With a login from before a restart it hasn't been used yet, so this
+        logs in once; if that fails, the earlier login stays in use. A refused password isn't sent again."""
+        if not self.password_ok and self._token and not self._password_refused:
+            try:
+                self.login()
+            except AuthError as err:
+                self._password_refused = True
+                LOG.warning("The password in the settings was refused; still using the earlier login: %s", err)
+            except (VicohomeError, requests.RequestException) as err:
+                LOG.debug("Could not check the password: %s", err.__class__.__name__)
+        return self.password_ok
 
     def login(self) -> None:
         if self.provider == "birdnee":
@@ -361,6 +377,7 @@ class VicohomeClient:
         if not token:
             raise AuthError("login response had no token")
         self._token = token
+        self.password_ok = True
         self._save_token()
 
     # ---- requests -------------------------------------------------------

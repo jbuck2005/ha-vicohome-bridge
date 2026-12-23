@@ -29,16 +29,18 @@ import requests
 
 from accounts import Accounts
 from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seconds
+from logins import SAVED, Logins, account_key, mqtt_key
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5-dev.6"
+VERSION = "0.4.5-dev.7"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
 SD_KEY_FILE = "/data/sd_key"
 TOKEN_FILE = "/data/token.json"
 EXTRA_TOKEN_FILE = "/data/token-{}.json"   # one for each of extra_accounts
+LOGINS_FILE = "/data/logins.json"          # the passwords, once they are out of the settings
 MEDIA_ROOT = Path("/media")
 RECENT_IN_ATTRIBUTES = 10
 # Clip repair: how often the kept visits of the last REPAIR_WINDOW_S are checked against the cloud,
@@ -199,11 +201,16 @@ def legacy_sd_trace_id(serial: str, ts: float) -> str:
     return f"sd-{hashlib.sha256(serial.encode()).hexdigest()[:6]}-{int(ts)}"
 
 
-def mqtt_settings(opts: dict[str, Any]) -> dict[str, Any]:
+def mqtt_settings(opts: dict[str, Any], logins: Logins | None = None) -> dict[str, Any]:
     if opts.get("mqtt_host"):
+        password = opts.get("mqtt_password")
+        if logins:
+            password = logins.password(mqtt_key(opts), password)
+        if opts.get("mqtt_password") == SAVED and password in ("", SAVED):
+            raise SystemExit("There is no saved password for this MQTT broker and user: type mqtt_password again")
         return {"host": opts["mqtt_host"], "port": int(opts.get("mqtt_port") or 1883),
                 "username": opts.get("mqtt_username") or None,
-                "password": opts.get("mqtt_password") or None}
+                "password": password or None}
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
         raise SystemExit("No mqtt_host option and no SUPERVISOR_TOKEN: cannot find the MQTT broker")
@@ -215,18 +222,25 @@ def mqtt_settings(opts: dict[str, Any]) -> dict[str, Any]:
             "username": data.get("username"), "password": data.get("password")}
 
 
-def cloud_api(opts: dict[str, Any], tracker: Tracker) -> VicohomeClient | Accounts:
+def cloud_api(opts: dict[str, Any], tracker: Tracker, store: Logins | None = None) -> VicohomeClient | Accounts:
     """The cloud client: a plain one for one account, or Accounts when `extra_accounts` has any."""
     logins = [opts] + [a for a in opts.get("extra_accounts") or [] if isinstance(a, dict)]
     usable: dict[str, tuple[int, VicohomeClient]] = {}   # account key -> its number in the log, and its client
+    listed = {mqtt_key(opts)}   # the logins whose saved password is kept
     for number, login in enumerate(logins, 1):
         email, password = str(login.get("email") or "").strip(), login.get("password") or ""
         provider = login.get("provider") or "vicohome"
+        key = account_key(login)
+        listed.add(key)
+        if store and email:
+            password = store.password(key, password)
+            if not password and login.get("password") == SAVED:
+                LOG.error("There is no saved password for account %d (was its email or provider changed?): type "
+                          "the password again in the add-on configuration", number)
+                continue
         if not email or not password:
             LOG.error("Account %d needs both an email and a password; leaving it out", number)
             continue
-        # The key follows the login, not its place in the list, and keeps the email out of file names and logs.
-        key = hashlib.sha256(f"{provider}:{email.lower()}".encode()).hexdigest()[:16]
         if key in usable:
             LOG.error("Account %d is the same as account %d; using it once", number, usable[key][0])
             continue
@@ -234,6 +248,12 @@ def cloud_api(opts: dict[str, Any], tracker: Tracker) -> VicohomeClient | Accoun
             email, password, login.get("region") or "us", login.get("api_base_override") or "",
             token_file=TOKEN_FILE if login is opts else EXTRA_TOKEN_FILE.format(key), provider=provider,
             birdnee_base=login.get("birdnee_base_override") or "")
+        if store:
+            store.watch(key, login.get("password"), usable[key][1].password_works)
+    if not usable:
+        raise SystemExit("No account to use: check 'email' and 'password' in the add-on configuration")
+    if store:
+        store.keep_only(listed)
     for path in Path(EXTRA_TOKEN_FILE).parent.glob(Path(EXTRA_TOKEN_FILE).name.format("*")):
         if path.stem.split("-")[-1] not in usable:
             path.unlink(missing_ok=True)   # the login of an account that was removed
@@ -271,7 +291,8 @@ class Bridge:
         self.last_ok: float | None = None
         self.tracker = Tracker(STATE_FILE, self.tz)
         self.media_folder = folder_name(opts["media_folder"])
-        self.api = cloud_api(opts, self.tracker)
+        self.logins = Logins(LOGINS_FILE, OPTIONS_FILE)
+        self.api = cloud_api(opts, self.tracker, self.logins)
         # A poll and a clip re-fetch (started from MQTT) never run at the same time.
         self.lock = threading.Lock()
         self.refetch_hours = REFETCH_HOURS_DEFAULT
@@ -280,6 +301,7 @@ class Bridge:
         self._refetch_hours_known = False
         self.last_refetch: dict[str, Any] | None = None
         self.clips: ClipMaker | None = None
+        self.mqtt_ok = False   # the broker has accepted the login since the start
         self.mqtt = self._mqtt_client()
         self._last_cleanup = 0.0
         self.clips = self._clip_maker()
@@ -293,7 +315,9 @@ class Bridge:
 
     # ---- MQTT -----------------------------------------------------------
     def _mqtt_client(self) -> mqtt.Client:
-        cfg = mqtt_settings(self.opts)
+        cfg = mqtt_settings(self.opts, self.logins)
+        if self.opts.get("mqtt_host"):
+            self.logins.watch(mqtt_key(self.opts), self.opts.get("mqtt_password"), lambda: self.mqtt_ok)
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"vicohome-mqtt-{os.getpid()}")
         if cfg["username"]:
             client.username_pw_set(cfg["username"], cfg["password"])
@@ -311,6 +335,7 @@ class Bridge:
             LOG.error("MQTT connect failed: %s", reason)
             return
         LOG.info("MQTT connected")
+        self.mqtt_ok = True
         client.publish(self.status_topic, "online", qos=1, retain=True)
         client.subscribe(f"{self.prefix}/status")
         client.message_callback_add(f"{self.prefix}/status", self._on_ha_status)
@@ -1217,6 +1242,14 @@ class Bridge:
                 self.tracker.set_field(serial, trace_id, "saved_image", rel)
         return frame
 
+    def settle_logins(self) -> None:
+        """Take passwords that have worked out of the add-on's settings (see logins.py)."""
+        try:
+            with self.lock:
+                self.logins.settle()
+        except Exception as err:   # never worth stopping the bridge for; the message could hold a password
+            LOG.error("Unexpected error while saving the passwords: %s", err.__class__.__name__)
+
     def run(self) -> None:
         interval = max(30, int(self.opts["poll_interval"]))
         LOG.info("Vicohome MQTT bridge %s: polling every %ss, base topic %s", VERSION, interval, self.base)
@@ -1262,6 +1295,7 @@ class Bridge:
                 LOG.exception("Unexpected error during poll")
                 self.last_error = "internal error (see add-on log)"
                 self.publish_bridge("error")
+            self.settle_logins()
             self.stop.wait(wait)
         LOG.info("Stopping")
         try:
@@ -1296,7 +1330,7 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         datefmt="%Y-%m-%d %H:%M:%S", stream=sys.stdout)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
-    if not opts["email"] or not opts["password"]:
+    if not opts["email"] or not (opts["password"] or os.path.exists(LOGINS_FILE)):
         LOG.error("Set 'email' and 'password' in the add-on configuration")
         sys.exit(1)
     bridge = Bridge(opts)
