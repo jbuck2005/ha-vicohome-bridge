@@ -167,18 +167,18 @@ def test_clip_keep_holds_a_busy_days_clips(tmp_path, monkeypatch):
     now = 1_000_000.0
     recs = [{"trace_id": f"t{i}", "timestamp": now - i * 300} for i in range(400)]   # 289 in the last 24 h (both ends)
     b = types.SimpleNamespace(budget=types.SimpleNamespace(cap=150, maximum=600),
-                              tracker=types.SimpleNamespace(newest=lambda n: recs[:n]),
+                              tracker=types.SimpleNamespace(recent=lambda s, n: recs[:n]),
                               clips=types.SimpleNamespace(folder=tmp_path / "clips"))
     usage = namedtuple("usage", "total used free")
     monkeypatch.setattr(bridge.shutil, "disk_usage", lambda p: usage(0, 0, 50 * 1024 ** 3))
-    assert bridge.Bridge.clip_keep(b, now) == 289          # every visit of the last 24 hours
+    assert bridge.Bridge.clip_keep(b, "cam", now) == 289          # every visit of the last 24 hours
     b.budget.maximum = 200
-    assert bridge.Bridge.clip_keep(b, now) == 200          # never past clips_max
+    assert bridge.Bridge.clip_keep(b, "cam", now) == 200          # never past clips_max
     b.budget.maximum = 600
     monkeypatch.setattr(bridge.shutil, "disk_usage", lambda p: usage(0, 0, 1024 ** 3))
-    assert bridge.Bridge.clip_keep(b, now) == 150          # low disk: the limit holds
+    assert bridge.Bridge.clip_keep(b, "cam", now) == 150          # low disk: the limit holds
     b.budget.cap = 300
-    assert bridge.Bridge.clip_keep(b, now) == 300          # a quiet day: just the limit
+    assert bridge.Bridge.clip_keep(b, "cam", now) == 300          # a quiet day: just the limit
 
 
 def test_sd_runs_are_counted_per_day_without_ids():
@@ -209,3 +209,71 @@ def test_sd_runs_are_counted_per_day_without_ids():
         bridge.Bridge.record_sd_run(b, "backfill", 1, 1, {}, now + 86400 * (i + 1))
     assert len(b.tracker.sd_stats["days"]) == bridge.SD_STATS_DAYS
     assert "serial" not in json.dumps(b.tracker.sd_stats)
+
+
+def _tracker(tmp_path):
+    from zoneinfo import ZoneInfo
+    from tracker import Tracker
+    return Tracker(str(tmp_path / "state.json"), ZoneInfo("UTC"))
+
+
+def _visit(trace, serial, ts, url="", period=0):
+    from vicohome import parse_event
+    return parse_event({"traceId": trace, "serialNumber": serial, "deviceName": serial, "timestamp": ts,
+                        "period": period, "videoUrl": url})
+
+
+def test_one_cameras_visits_never_push_out_anothers_clips(tmp_path):
+    import time
+    from clips import ClipBudget, ClipMaker
+    now = time.time()
+    b = bridge.Bridge.__new__(bridge.Bridge)
+    b.tracker = _tracker(tmp_path)
+    b.clips = ClipMaker(tmp_path / "clips", "/local/clips", lambda url: None)
+    b.budget = ClipBudget({}, 3, 10)
+    b.publish_clip_storage = lambda: None
+    b.clips.folder.mkdir()
+    old = now - 5 * 86400
+    b.tracker.ingest([_visit(f"camA000{i}", "camA", old + i) for i in range(4)])
+    for i in range(4):
+        (b.clips.folder / f"camA000{i}.mp4").write_bytes(b"x")
+    b.tracker.ingest([_visit(f"camB000{i}", "camB", now - 86400 * 2 + i) for i in range(20)])   # no clips at all
+    b.handle_clips()
+    assert sorted(p.name for p in b.clips.folder.iterdir()) == ["camA0001.mp4", "camA0002.mp4", "camA0003.mp4"]
+    assert len(b.kept_visits(now)) == 6                       # three per camera
+    assert b.tracker.busiest(b.tracker.day_of(old)) == 4      # the audit goes by the busiest camera, not the sum
+
+
+def test_missing_video_links_are_logged_once_without_values(caplog):
+    b = types.SimpleNamespace(_no_link=set())
+    now = 1_800_000_000.0
+    evs = [_visit("late0001", "Feeder", now - 1300), _visit("fresh001", "Feeder", now - 60),
+           _visit("linked01", "Feeder", now - 1300, url="https://v/secret")]
+    with caplog.at_level("INFO"):
+        bridge.Bridge.note_missing_links(b, evs, now)
+        bridge.Bridge.note_missing_links(b, evs, now + 60)
+    assert len(caplog.messages) == 1 and "videoUrl" in caplog.messages[0]
+    assert "secret" not in caplog.text and "late0001" not in caplog.text
+
+
+def test_a_link_that_comes_later_gets_the_visit_its_clip(tmp_path):
+    """The cloud lists the visit without a link; the link comes on a later poll while the length stays 0."""
+    import time
+    from clips import ClipBudget, ClipMaker
+    now = time.time()
+    b = bridge.Bridge.__new__(bridge.Bridge)
+    b.opts = {"bootstrap_hours": 1}
+    b.tracker = _tracker(tmp_path)
+    b.tracker.last_poll = now - 60
+    b.clips = ClipMaker(tmp_path / "clips", "/local/clips", lambda url: None)
+    b.budget = ClipBudget({}, 60, 600)
+    b._no_link = set()
+    b.ensure_discovery = lambda s: None
+    b.handle_image = lambda rec, publish: None
+    b.publish_live_event = lambda rec: None
+    b.api = types.SimpleNamespace(events=lambda start, end: [_visit("visit001", "cam", now - 30)])
+    b.cloud_visits(now)
+    assert not b.clips.pending
+    b.api.events = lambda start, end: [_visit("visit001", "cam", now - 30, url="https://v/1")]
+    b.cloud_visits(now + 60)
+    assert b.clips.pending["visit001"]["video_url"] == "https://v/1"

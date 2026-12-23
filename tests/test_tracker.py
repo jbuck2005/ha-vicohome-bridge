@@ -150,3 +150,19 @@ def test_old_state_rebuilds_daily_counts(tmp_path):
     path.write_text(json.dumps(data))
     tr2 = Tracker(str(path), TZ)
     assert sum(tr2.daily.values()) == 2 and tr2.tracked_since == 1793826000
+
+
+def test_refresh_takes_a_first_link_even_when_the_length_does_not_change(tmp_path):
+    t = Tracker(str(tmp_path / "s.json"), TZ)
+
+    def ev(url, period):
+        return parse_event({"traceId": "visit001", "serialNumber": "cam", "timestamp": 1_800_000_000,
+                            "videoUrl": url, "period": period})
+    for later in (0, None):
+        t = Tracker(str(tmp_path / f"s{later}.json"), TZ)
+        t.ingest([ev("", 0)])
+        assert t.refresh([ev("", later)]) == 0
+        assert t.refresh([ev("https://v/1", later)]) == 1
+        assert t.last("cam")["video_url"] == "https://v/1"
+        t.dirty = False
+        assert t.refresh([ev("https://v/1-signed-again", later)]) == 0 and not t.dirty   # no rewrite each poll

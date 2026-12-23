@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from dataclasses import asdict
 from datetime import datetime, tzinfo
 from typing import Any
@@ -131,17 +132,27 @@ class Tracker:
     def refresh(self, events: list[Event]) -> int:
         """Take the newer video length (and its link) of visits already recorded.
 
-        Only a changed period counts: the cloud may sign the links afresh on every query, and
-        rewriting the state file each poll would wear the SD card.
+        Only a changed period or a visit's first link counts: the cloud may sign the links afresh on
+        every query, and rewriting the state file each poll would wear the SD card. The first link is
+        taken whatever the period says: some cameras' visits are listed without a link and with a
+        period of 0, and the period may stay that way.
         """
         changed = 0
         for ev in events:
             cam = self.cameras.get(ev.serial) or {}
             recs = [r for r in cam.get("history", []) if r["trace_id"] == ev.trace_id]
-            if ev.period is None or not recs or recs[0].get("period") == ev.period:
+            if not recs:
+                continue
+            longer = ev.period is not None and recs[0].get("period") != ev.period
+            first_link = bool(ev.video_url) and not recs[0].get("video_url")
+            if not longer and not first_link:
                 continue
             changed += 1
-            self.set_field(ev.serial, ev.trace_id, "period", ev.period)
+            if first_link:
+                LOG.info("%s: the video link for the visit at %s came later (seen %d s after the visit, length %s s)",
+                         ev.camera_name, recs[0].get("time"), max(0, time.time() - ev.timestamp), ev.period)
+            if longer:
+                self.set_field(ev.serial, ev.trace_id, "period", ev.period)
             if ev.video_url:
                 self.set_field(ev.serial, ev.trace_id, "video_url", ev.video_url)
         return changed
@@ -169,6 +180,11 @@ class Tracker:
         """The newest visits across all cameras."""
         recs = [r for cam in self.cameras.values() for r in cam.get("history", [])]
         return sorted(recs, key=lambda r: r["timestamp"], reverse=True)[:count]
+
+    def busiest(self, day: str) -> int:
+        """Visits of the camera that had the most on that local day."""
+        return max((sum(1 for r in cam.get("history", []) if self.day_of(r["timestamp"]) == day)
+                    for cam in self.cameras.values()), default=0)
 
     # ---- summaries ------------------------------------------------------
     def last(self, serial: str) -> dict[str, Any] | None:
