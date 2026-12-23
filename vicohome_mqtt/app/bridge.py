@@ -32,7 +32,7 @@ from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seco
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5-dev.4"
+VERSION = "0.4.5-dev.5"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -50,6 +50,7 @@ NO_LINK_AFTER_S = 20 * 60   # log a visit the cloud still lists without a video 
 REPAIR_FIRST_AFTER_S = 120
 REPAIR_WINDOW_S = 48 * 3600
 MAX_REPAIRS = 3
+GONE_AFTER_POLLS = 3   # device lists in a row without a camera before it is shown as offline
 # SD-card backfill: when the cloud clip is incomplete (receivedAllSlice false) and the camera has a
 # card, pull the full recording from the card over WebRTC. Each fetch wakes the battery camera and
 # briefly signs the phone app out, so it is capped per cycle and tried a limited number of times.
@@ -258,7 +259,8 @@ class Bridge:
         self.refetch_hours_topic = f"{self.base}/clips/refetch_hours"
         self.sd_test_topic = f"{self.base}/clips/sd_test"
         self.stop = threading.Event()
-        self.discovered: set[str] = set()
+        self.discovered: dict[str, dict[str, Any]] = {}   # serial -> the device details last sent to HA
+        self.missing: dict[str, int] = {}   # serial -> device lists in a row without that camera
         self.device_info: dict[str, Device] = {}
         self.last_error = ""
         self.last_ok: float | None = None
@@ -420,10 +422,12 @@ class Bridge:
                 "name": "Re-fetch hours", "icon": "mdi:history", "entity_category": "config",
                 "command_topic": f"{self.refetch_hours_topic}/set", "state_topic": self.refetch_hours_topic,
                 "min": 1, "max": REFETCH_HOURS_MAX, "step": 1, "mode": "box", "unit_of_measurement": "h"})
-        self.discovered.add(serial)
+        self.discovered[serial] = dev
 
     def ensure_discovery(self, serial: str) -> None:
-        if serial not in self.discovered:
+        """Send discovery once, and again when the name or model changes: after a restart it first goes out
+        before the cloud's device list is in, so without the model."""
+        if self.discovered.get(serial) != self._device(serial):
             LOG.info("Publishing Home Assistant discovery for camera %s", serial)
             self._publish_discovery(serial)
 
@@ -959,10 +963,12 @@ class Bridge:
     # ---- main loop ------------------------------------------------------
     def poll(self) -> None:
         now = time.time()
-        for dev in self.api.devices():
+        devices = self.api.devices()
+        for dev in devices:
             self.device_info[dev.serial] = dev
             self.ensure_discovery(dev.serial)
             self.publish_telemetry(dev)
+        self.note_missing_cameras({dev.serial for dev in devices})
 
         if self.sd_polling():
             self.sd_poll(now)
@@ -983,6 +989,22 @@ class Bridge:
             self.tracker.save()
             self._last_save = now
         self.cleanup_media(now)
+
+    def note_missing_cameras(self, listed: set[str]) -> None:
+        """Show a camera that no account lists any more as offline; its retained telemetry would otherwise say
+        online for good. A few lists in a row have to miss it, and while an account is failing nothing is
+        counted: the camera may be on that one."""
+        for serial in listed:
+            self.missing.pop(serial, None)
+        if getattr(self.api, "problem", None):
+            return
+        for serial in (set(self.tracker.cameras) | set(self.device_info)) - listed:
+            self.missing[serial] = self.missing.get(serial, 0) + 1
+            if self.missing[serial] == GONE_AFTER_POLLS:
+                LOG.info("Camera %s is no longer on any account; showing it as offline", self._device(serial)["name"])
+                self.pub(f"{self.base}/{serial}/telemetry", {
+                    "battery": None, "signal": None, "online": False, "charging": None, "ip": None,
+                    "wifi_channel": None, "location": None, "network": None})
 
     def cloud_visits(self, now: float) -> None:
         """New visits from the cloud's event list (visit_source cloud)."""
@@ -1080,7 +1102,7 @@ class Bridge:
         iface = self._lan_ip()
         # With an account down its cameras may be missing here, so the window stays open for them.
         all_ok = not getattr(self.api, "problem", None)
-        for serial in sorted(self.device_info):
+        for serial in sorted(s for s in self.device_info if self.missing.get(s, 0) < GONE_AFTER_POLLS):
             known = self._sd_known(serial)
 
             LOG.info("SD poll: reading camera %s's card", self.device_info[serial].name or serial)

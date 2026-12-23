@@ -37,6 +37,7 @@ def _fake(tmp_path, opts=None):
     b.opts = {"visit_source": "sd_poll", "sd_poll_minutes": 60, "bootstrap_hours": 24, **(opts or {})}
     b.tracker = Tracker(str(tmp_path / "state.json"), ZoneInfo("UTC"))
     b.device_info = {SERIAL: _dev()}
+    b.missing = {}
     b.clips = None
     b.base = "vicohome_mqtt"
     b.mqtt = _Mqtt()

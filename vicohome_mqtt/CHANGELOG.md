@@ -17,6 +17,10 @@
   password, provider and region (0.4.5-dev.4). One account's outage or refused login doesn't stop the others, and
   a camera moved from one account to another keeps its entities, history and clips. With one account nothing
   changes. Not yet proven with two real accounts.
+- Fix: a camera that is no longer on any account kept showing as online with its last battery level. After three
+  polls without it, `online` turns off and battery and Wi-Fi become unknown (0.4.5-dev.5).
+- Fix: after a restart the device showed the model as just "Camera" (0.4.5-dev.5). Discovery is sent again when
+  the cloud's device list brings the model or a new name.
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the
