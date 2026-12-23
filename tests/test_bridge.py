@@ -277,3 +277,45 @@ def test_a_link_that_comes_later_gets_the_visit_its_clip(tmp_path):
     b.api.events = lambda start, end: [_visit("visit001", "cam", now - 30, url="https://v/1")]
     b.cloud_visits(now + 60)
     assert b.clips.pending["visit001"]["video_url"] == "https://v/1"
+
+
+def _status_bridge(serials):
+    from vicohome import parse_device
+    b = bridge.Bridge.__new__(bridge.Bridge)
+    b.base, b.prefix, b.status_topic = "t", "ha", "t/status"
+    b.refetch_topic = b.sd_test_topic = b.refetch_hours_topic = "t/x"
+    b.opts, b.clips = {"motion_seconds": 60}, None
+    b.tracker = types.SimpleNamespace(cameras={"camA": {"name": "Feeder"}})
+    b.device_info, b.discovered, b.missing, b.sent = {}, {}, {}, []
+    b.api = types.SimpleNamespace(problem=None)
+    b.pub = lambda topic, payload, retain=True: b.sent.append((topic, payload))
+    b.devs = [parse_device({"serialNumber": s, "deviceName": "Feeder", "modelNo": "CG625"}) for s in serials]
+    return b
+
+
+def test_discovery_is_sent_again_once_the_model_is_known():
+    b = _status_bridge(["camA"])
+    b.ensure_discovery("camA")                  # at the start, before the device list
+    assert b.sent[-1][1]["device"]["model"] == "Camera"
+    b.sent.clear()
+    b.device_info["camA"] = b.devs[0]
+    b.ensure_discovery("camA")
+    assert b.sent and all(p["device"]["model"] == "CG625" for _, p in b.sent)
+    b.sent.clear()
+    b.ensure_discovery("camA")
+    assert b.sent == []
+
+
+def test_a_camera_no_account_lists_goes_offline_once():
+    b = _status_bridge([])
+    b.note_missing_cameras(set())
+    b.note_missing_cameras(set())
+    b.note_missing_cameras({"camA"})            # one short list: back to zero
+    b.api.problem = Exception("account 2 is down")
+    for _ in range(5):
+        b.note_missing_cameras(set())           # it may be on the account that is failing
+    assert b.sent == []
+    b.api.problem = None
+    for _ in range(5):
+        b.note_missing_cameras(set())
+    assert [(t, p["online"], p["battery"]) for t, p in b.sent] == [("t/camA/telemetry", False, None)]
