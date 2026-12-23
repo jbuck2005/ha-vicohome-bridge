@@ -21,7 +21,8 @@ you run one, a report in an issue is very welcome.
 2. Choose `provider` (`vicohome` or `birdnee` — match the app your account was created in), fill in
    `email` and `password`, start the add-on, and watch the log for `MQTT connected` and
    `new event(s) (initial history load)`.
-3. Only run ONE bridge per camera account (stop any other Vicohome add-on).
+3. Only run ONE bridge per camera account (stop any other Vicohome add-on). For cameras on other accounts, add
+   those accounts to this bridge (see More than one account) instead of running a second copy.
 
 This project has no connection with Vicohome or Birdnee.
 
@@ -43,6 +44,7 @@ This project has no connection with Vicohome or Birdnee.
 | `provider` | vicohome | `vicohome` or `birdnee`: the app the account was created in (`birdnee` is for Birdnee feeder cameras such as the CG625-BD2). |
 | `email`, `password` | | The Vicohome or Birdnee account (see Setup). Never logged. |
 | `region` | us | `us` or `eu`: the cloud region of the account. |
+| `extra_accounts` | (none) | More accounts to poll as well. See More than one account. |
 | `api_base_override` | | Leave empty. Only for testing against another API server. |
 | `poll_interval` | 60 | Seconds between cloud polls (30-3600). |
 | `bootstrap_hours` | 24 | History loaded on the very first start (no events fired for it). |
@@ -68,6 +70,30 @@ This project has no connection with Vicohome or Birdnee.
 | `discovery_prefix` | homeassistant | Home Assistant's MQTT discovery prefix. |
 | `log_level` | info | `debug`, `info`, `warning` or `error`. |
 | `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password` | (Supervisor) | Only needed for an external broker. |
+
+## More than one account
+`email`, `password`, `provider` and `region` are the first account. List any others under `extra_accounts`:
+
+```yaml
+extra_accounts:
+  - email: second@example.com
+    password: "its password"
+  - email: third@example.com
+    password: "its password"
+    provider: birdnee
+    region: eu
+```
+
+`provider` and `region` can be left out (`vicohome` and `us`). All other options apply to every account.
+Home Assistant may show this list as plain text, passwords included, on the add-on's Configuration tab.
+
+- Entities, history and clips belong to the camera, not the account: a camera moved from one listed account to
+  another keeps them.
+- When an account is first added, its visits of the last `bootstrap_hours` are loaded without firing events.
+- If one account fails, the others carry on, and its visits of up to the last 24 hours are picked up when it is
+  back. `sensor.<cam>_cloud_status` then shows `error` or `login error` for every camera; its `accounts` attribute
+  says which account it is. The log and the entities use numbers (account 1 is the first), never the email.
+- A camera that several accounts can see is only polled through the first of them.
 
 ## Visits from the SD card (`visit_source: sd_poll`)
 With `sd_poll` the bridge stops asking the cloud which visits happened. Every `sd_poll_minutes` it opens the same

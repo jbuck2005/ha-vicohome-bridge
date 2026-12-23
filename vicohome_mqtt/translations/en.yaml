@@ -13,6 +13,11 @@ configuration:
   region:
     name: Region
     description: Cloud region of the account (us or eu).
+  extra_accounts:
+    name: More accounts
+    description: >-
+      Other accounts to poll as well, each with its own email and password, and provider and region if they
+      aren't vicohome and us. Cameras of every account show up side by side. Leave empty for one account.
   api_base_override:
     name: API base URL override
     description: Leave empty. Only for testing against another API server.

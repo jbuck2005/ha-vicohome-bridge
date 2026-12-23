@@ -13,6 +13,10 @@
 - Fix: when the cloud said the login had expired (`LOG_IN_EXPIRED`, code -1023), the bridge took it for an
   outage and kept retrying with the old token, so no visits came in, also after a restart (0.4.5-dev.3). It now
   logs in again.
+- New option `extra_accounts`: the bridge can use more than one account at once, each with its own email,
+  password, provider and region (0.4.5-dev.4). One account's outage or refused login doesn't stop the others, and
+  a camera moved from one account to another keeps its entities, history and clips. With one account nothing
+  changes. Not yet proven with two real accounts.
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the
