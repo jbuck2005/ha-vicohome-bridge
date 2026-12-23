@@ -61,8 +61,8 @@ This project has no connection with Vicohome or Birdnee.
 | `sd_delayed_ack` | on | Troubleshooting. On: the SD card link acknowledges every second packet or after 200 ms, like the phone app. Off: one acknowledgement per packet. |
 | `visit_source` | cloud | `cloud`: visits come from the cloud's event list, with species. `sd_poll`: the bridge reads the camera's SD card every `sd_poll_minutes` and each new recording is a visit, with its clip and snapshot from the card but no species. See below. |
 | `sd_poll_minutes` | 60 | With `sd_poll`, minutes between card reads (15-1440). Each read wakes the camera. |
-| `clips_to_keep` | 60 | Starting AND minimum clip limit (newest N clips kept, about 3 MB each). |
-| `clips_max` | 600 | The limit never grows past this. |
+| `clips_to_keep` | 60 | Starting AND minimum clip limit for each camera (newest N clips kept, about 3 MB each). |
+| `clips_max` | 600 | The limit never grows past this (per camera, so allow disk space for each one). |
 | `clip_folder` | vicohome | Folder under `/config/www`. |
 | `base_topic` | vicohome_mqtt | MQTT topic root. |
 | `discovery_prefix` | homeassistant | Home Assistant's MQTT discovery prefix. |
@@ -122,6 +122,7 @@ higher value is gentler but makes SD-sourced clips appear later. Each wake pulls
 add-on to the camera's LAN address, so the Home Assistant host must be on the camera's LAN.
 
 ### Self-sizing clip limit (daily audit)
+The limit applies to each camera on its own; the audit goes by the camera with the most visits that day.
 Just after local midnight the bridge audits the previous day (only days it saw completely):
 - A day **fills the space** when its visits alone reach the limit (the limit couldn't hold one day).
 - **A filled day** -> the limit grows to max(limit + 30, 1.25 x that day), rounded up to 10,

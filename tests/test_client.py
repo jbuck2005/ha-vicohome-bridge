@@ -100,6 +100,13 @@ def test_http_401_still_logs_in_again(tmp_path):
     assert client._token == "new-test-token"
 
 
+def test_an_expired_login_logs_in_again(tmp_path):
+    expired = FakeResponse('{"code": -1023, "msg": "LOG_IN_EXPIRED"}')
+    client = make_client(tmp_path, [expired, LOGIN_OK, DEVICES_OK])
+    assert client.devices() == []
+    assert client._token == "new-test-token"
+
+
 @pytest.mark.parametrize("url, gets_token", [
     ("https://api-us.vicohome.io/x.m3u8", True),
     ("https://media.vicoo.tech/a.jpg", True),

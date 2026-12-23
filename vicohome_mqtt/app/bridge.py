@@ -31,7 +31,7 @@ from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seco
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5-dev.1"
+VERSION = "0.4.5-dev.3"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -43,6 +43,7 @@ RECENT_IN_ATTRIBUTES = 10
 REPAIR_EVERY_S = 3600
 SD_STATS_DAYS = 14          # days of SD card run counts kept in the state file and the sensor
 KEEP_RECENT_S = 24 * 3600   # clips this young are kept past the limit on a busy day (up to clips_max)
+NO_LINK_AFTER_S = 20 * 60   # log a visit the cloud still lists without a video link this long after it
 REPAIR_FIRST_AFTER_S = 120
 REPAIR_WINDOW_S = 48 * 3600
 MAX_REPAIRS = 3
@@ -240,6 +241,7 @@ class Bridge:
         self.clips = self._clip_maker()
         self.budget = ClipBudget(self.tracker.clip_budget, int(self.opts["clips_to_keep"]),
                                  int(self.opts["clips_max"]))
+        self._no_link: set[str] = set()   # visits already logged as having no video link
         self._last_save = 0.0
         self._next_repair = time.time() + REPAIR_FIRST_AFTER_S
         self._next_sd_fetch = 0.0   # next time the camera may be woken for SD clips (sd_fetch_hours)
@@ -400,8 +402,8 @@ class Bridge:
         sub = slug(self.opts["clip_folder"])
         return ClipMaker(root / "www" / sub, f"/local/{sub}", self.api.fetch_text)
 
-    def clip_keep(self, now: float | None = None) -> int:
-        """How many of the newest clips to keep: the limit, or every visit of the last 24 hours if more.
+    def clip_keep(self, serial: str, now: float | None = None) -> int:
+        """How many of a camera's newest clips to keep: the limit, or its visits of the last 24 hours if more.
 
         A busy day can have more visits than the limit (it only grows at the next midnight audit), and
         pruning by count alone would delete that morning's clips. Recent clips are kept up to clips_max,
@@ -409,7 +411,7 @@ class Bridge:
         """
         cap = self.budget.cap
         now = time.time() if now is None else now
-        recent = sum(1 for r in self.tracker.newest(self.budget.maximum) if r["timestamp"] >= now - KEEP_RECENT_S)
+        recent = sum(1 for r in self.tracker.recent(serial, self.budget.maximum) if r["timestamp"] >= now - KEEP_RECENT_S)
         if recent <= cap:
             return cap
         try:
@@ -419,6 +421,13 @@ class Bridge:
         if free is not None and free < ClipBudget.MIN_FREE_BYTES_TO_GROW:
             return cap
         return min(self.budget.maximum, recent)
+
+    def kept_visits(self, now: float | None = None) -> list[dict[str, Any]]:
+        """The visits whose clips are kept, newest first. Each camera has the limit to itself, so one
+        camera's visits (with or without a clip) never push out another's clips."""
+        recs = [r for serial in self.tracker.cameras
+                for r in self.tracker.recent(serial, self.clip_keep(serial, now))]
+        return sorted(recs, key=lambda r: r["timestamp"], reverse=True)
 
     def handle_clips(self) -> None:
         if not self.clips:
@@ -432,12 +441,11 @@ class Bridge:
             self.tracker.set_field(serial, trace_id, "clip_seconds", seconds)
             changed.add(serial)
         self.clips.saved.clear()
-        keep_n = self.clip_keep()
-        keep = [r["trace_id"] for r in self.tracker.newest(keep_n)]
+        keep = [r["trace_id"] for r in self.kept_visits()]
         removed = self.clips.prune(keep)
         if removed:
-            LOG.info("Removed %d old clip(s) to keep the newest %d%s", removed, len(keep),
-                     f" (the last 24 hours; limit {self.budget.cap})" if keep_n > self.budget.cap else "")
+            LOG.info("Removed %d old clip(s); keeping the newest %d per camera, or the last 24 hours if more",
+                     removed, self.budget.cap)
             keep_set = set(keep)
             for cam in self.tracker.cameras.values():
                 for rec in cam.get("history", []):
@@ -462,7 +470,7 @@ class Bridge:
         if not self.clips or now < self._next_repair:
             return
         self._next_repair = now + REPAIR_EVERY_S
-        recs = [r for r in self.tracker.newest(self.clip_keep(now))
+        recs = [r for r in self.kept_visits(now)
                 if now - REPAIR_WINDOW_S <= r["timestamp"] <= now - TRUST_AFTER_S
                 and int(r.get("clip_repairs") or 0) < MAX_REPAIRS and not self.clips.busy(r["trace_id"])]
         if not recs:
@@ -741,7 +749,7 @@ class Bridge:
         free = shutil.disk_usage(self.clips.folder.parent).free if self.clips.folder.parent.exists() else None
         for day in days:
             if self.tracker.day_complete(day):
-                self.budget.audit(day, self.tracker.daily.get(day, 0), free)
+                self.budget.audit(day, self.tracker.busiest(day), free)   # the limit is per camera
             else:
                 self.budget.state["last_audit_day"] = day
                 LOG.info("Clip audit %s skipped: the bridge did not see the whole day", day)
@@ -789,7 +797,7 @@ class Bridge:
                 self.tracker.refresh(events)
                 urls = {e.trace_id: e.video_url for e in events}
                 visits = [(r["trace_id"], urls.get(r["trace_id"], ""))
-                          for r in self.tracker.newest(self.clip_keep(now))
+                          for r in self.kept_visits(now)
                           if r["timestamp"] >= start and r.get("clip_src") != "sd"]   # card clips are whole
                 counts = self.clips.refetch(visits)
                 self.last_refetch = {"time": datetime.fromtimestamp(now, self.tz).isoformat(timespec="seconds"),
@@ -813,7 +821,7 @@ class Bridge:
             free = None
         st = self.budget.state
         self.pub(f"{self.base}/clips", {
-            "size_mb": round(size / 1024 ** 2, 1), "count": len(files), "limit": self.budget.cap, "keeping": self.clip_keep(),
+            "size_mb": round(size / 1024 ** 2, 1), "count": len(files), "limit": self.budget.cap, "keeping": len(self.kept_visits()),
             "minimum": self.budget.minimum, "maximum": self.budget.maximum,
             "full_streak": st.get("full_streak", 0), "light_streak": st.get("light_streak", 0),
             "today_visits": self.tracker.daily.get(self.tracker.day_of(time.time()), 0),
@@ -950,6 +958,7 @@ class Bridge:
         # The query window overlaps earlier polls, so recent visits come back with the cloud's
         # newer video length: a clip can grow after the visit is first listed.
         self.tracker.refresh(events)
+        self.note_missing_links(events, now)
         if self.clips:
             for ev in events:
                 self.clips.update(ev.trace_id, ev.video_url, ev.period)
@@ -980,6 +989,16 @@ class Bridge:
                                                rec.get("period"), rec["timestamp"])
                         if url:
                             self.tracker.set_field(serial, rec["trace_id"], "clip_url", url)
+
+    def note_missing_links(self, events: list[Event], now: float) -> None:
+        """Log once for each recent visit the cloud still lists without a video link, with the names (never the
+        values) of the fields it did send."""
+        waiting = {e.trace_id: e for e in events if not e.video_url and NO_LINK_AFTER_S <= now - e.timestamp < 3600}
+        for trace_id, ev in waiting.items():
+            if trace_id not in self._no_link:
+                LOG.info("%s: no video link from the cloud %d min after a visit, so no clip (length %s s; fields: %s)",
+                         ev.camera_name, (now - ev.timestamp) // 60, ev.period, ", ".join(ev.raw_keys))
+        self._no_link = set(waiting)
 
     def sd_poll(self, now: float) -> None:
         """New visits read off each camera's SD card (visit_source sd_poll).
