@@ -22,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 LOG = logging.getLogger("vicohome.clips")
 
@@ -103,21 +104,47 @@ def mp4_seconds(path: Path) -> float | None:
 
 
 def clip_name(trace_id: str) -> str:
-    if not TRACE_RE.match(trace_id):
+    if not TRACE_RE.fullmatch(trace_id):
         raise ValueError("unexpected trace id")
     return f"{trace_id}.mp4"
 
 
 def files_to_prune(existing: list[str], keep_trace_ids: list[str]) -> list[str]:
-    keep = {clip_name(t) for t in keep_trace_ids if TRACE_RE.match(t)}
+    keep = {clip_name(t) for t in keep_trace_ids if TRACE_RE.fullmatch(t)}
     return sorted(f for f in existing if f.endswith(".mp4") and f not in keep)
+
+
+def playlist_safe(text: str, schemes: tuple[str, ...] = ("https",)) -> bool:
+    """True when everything the playlist points at is a web address with one of `schemes`. The playlist comes
+    from the cloud and goes to ffmpeg, which would otherwise also open local files and other protocols."""
+    def ok(uri: str) -> bool:
+        try:
+            parts = urlsplit(uri.strip())
+        except ValueError:
+            return False
+        return parts.scheme.lower() in schemes and bool(parts.hostname)
+
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            if not all(ok(uri) for uri in re.findall(r'URI="([^"]*)"', line, re.I)):
+                return False
+            if re.search(r"URI=(?!\")", line, re.I):   # an unquoted URI attribute: not something we expect
+                return False
+        elif not ok(line):
+            return False
+    return True
 
 
 class ClipMaker:
     def __init__(self, folder: Path, url_prefix: str, fetch_text: Callable[[str], str | None],
                  ffmpeg: str = "ffmpeg", timeout_s: int = 180,
-                 clock: Callable[[], float] = time.time, ffprobe: str = "ffprobe") -> None:
+                 clock: Callable[[], float] = time.time, ffprobe: str = "ffprobe",
+                 schemes: tuple[str, ...] = ("https", "http")) -> None:
         self.folder = folder
+        self.schemes = schemes       # what a playlist's segment addresses may start with
         self.url_prefix = url_prefix.rstrip("/")
         self.fetch_text = fetch_text
         self.ffmpeg = ffmpeg
@@ -143,7 +170,7 @@ class ClipMaker:
     def queue(self, serial: str, trace_id: str, video_url: str, period: float | None = None,
               visit_ts: float | None = None) -> str | None:
         """Queue a clip. Returns its URL straight away if the file already exists."""
-        if not TRACE_RE.match(trace_id):
+        if not TRACE_RE.fullmatch(trace_id):
             return None
         if (self.folder / clip_name(trace_id)).exists():
             return self.url_for(trace_id)
@@ -162,7 +189,7 @@ class ClipMaker:
         when the cloud's playlist is longer than that. These jobs run after the live ones and are
         dropped, not blacklisted, when the cloud never offers more.
         """
-        if not TRACE_RE.match(trace_id) or not video_url or self.busy(trace_id):
+        if not TRACE_RE.fullmatch(trace_id) or not video_url or self.busy(trace_id):
             return False
         now = self.clock()
         self.pending[trace_id] = {"serial": serial, "video_url": video_url, "period": period,
@@ -277,7 +304,7 @@ class ClipMaker:
         """
         counts = {"checked": 0, "remade": 0, "unchanged": 0, "gone": 0, "failed": 0}
         for trace_id, video_url in visits:
-            if not TRACE_RE.match(trace_id) or not (self.folder / clip_name(trace_id)).exists():
+            if not TRACE_RE.fullmatch(trace_id) or not (self.folder / clip_name(trace_id)).exists():
                 continue
             counts["checked"] += 1
             text = self.fetch_text(video_url) if video_url else None
@@ -303,6 +330,10 @@ class ClipMaker:
         self.folder.mkdir(parents=True, exist_ok=True)
         final = self.folder / clip_name(trace_id)
         tmp_out = self.folder / f".{trace_id}.part.mp4"
+        if not playlist_safe(text, self.schemes):
+            LOG.warning("Clip %s: the playlist points at something other than %s addresses; not fetched",
+                        trace_id, "/".join(self.schemes))
+            return False
         with tempfile.NamedTemporaryFile("w", suffix=".m3u8", delete=False) as fh:
             fh.write(text)
             playlist = fh.name

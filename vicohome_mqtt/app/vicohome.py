@@ -436,8 +436,21 @@ class VicohomeClient:
         items = ((body.get("data") or {}).get("list")) or []
         return [d for d in (parse_device(i) for i in items if isinstance(i, dict)) if d]
 
+    def _fetchable(self, url: str) -> bool:
+        """Media links come from the cloud's answers: only web addresses are fetched, and plain http only when
+        the API itself was pointed at an http address (a test cloud)."""
+        try:
+            parts = urlparse(url)
+        except ValueError:
+            return False
+        allowed = ("https", "http") if self.base.startswith("http://") else ("https",)
+        return parts.scheme.lower() in allowed and bool(parts.hostname)
+
     def fetch_text(self, url: str, max_bytes: int = 1_000_000) -> str | None:
         """Fetch a small text resource such as an HLS playlist (vicohome.io URLs get the token)."""
+        if not self._fetchable(url):
+            LOG.debug("Fetch skipped: not an https address")
+            return None
         try:
             resp = self._session.get(url, timeout=self._timeout, headers=self._auth_headers(url), stream=True)
             if resp.status_code != 200:
@@ -454,6 +467,9 @@ class VicohomeClient:
 
     def download(self, url: str, max_bytes: int = 8_000_000) -> tuple[bytes, str] | None:
         """Fetch an image. Signed cloud URLs need no auth; vicohome.io ones get the token."""
+        if not self._fetchable(url):
+            LOG.warning("Image download skipped: not an https address")
+            return None
         try:
             resp = self._session.get(url, timeout=self._timeout, headers=self._auth_headers(url), stream=True)
             if resp.status_code != 200:

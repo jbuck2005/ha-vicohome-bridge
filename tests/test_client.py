@@ -267,3 +267,16 @@ def test_birdnee_over_real_http_sends_signed_body_on_get_and_post(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_media_links_are_only_fetched_over_https(tmp_path):
+    client = make_client(tmp_path, [])            # no outcomes: any request would fail the test
+    for url in ("http://192.0.2.7/x.jpg", "file:///data/options.json", "ftp://example.com/x", "not a url"):
+        assert client.download(url) is None and client.fetch_text(url) is None
+    assert client._fetchable("https://media.example.com/x.jpg")
+
+
+def test_a_test_cloud_on_http_may_serve_http_media(tmp_path):
+    client = VicohomeClient("user@example.com", "not-a-real-password", api_base="http://127.0.0.1:8765",
+                            token_file=str(tmp_path / "token.json"))
+    assert client._fetchable("http://127.0.0.1:8765/img/x") and not client._fetchable("file:///etc/hostname")
