@@ -42,7 +42,7 @@ This project has no connection with Vicohome or Birdnee.
 | Option | Default | |
 |---|---|---|
 | `provider` | vicohome | `vicohome` or `birdnee`: the app the account was created in (`birdnee` is for Birdnee feeder cameras such as the CG625-BD2). |
-| `email`, `password` | | The Vicohome or Birdnee account (see Setup). Never logged. |
+| `email`, `password` | | The Vicohome or Birdnee account (see Setup). Never logged, and moved out of the settings once it works: see Passwords. |
 | `region` | us | `us` or `eu`: the cloud region of the account. |
 | `extra_accounts` | (none) | More accounts to poll as well. See More than one account. |
 | `api_base_override` | | Leave empty. Only for testing against another API server. |
@@ -85,7 +85,6 @@ extra_accounts:
 ```
 
 `provider` and `region` can be left out (`vicohome` and `us`). All other options apply to every account.
-Home Assistant may show this list as plain text, passwords included, on the add-on's Configuration tab.
 
 - Entities, history and clips belong to the camera, not the account: a camera moved from one listed account to
   another keeps them.
@@ -94,6 +93,22 @@ Home Assistant may show this list as plain text, passwords included, on the add-
   back. `sensor.<cam>_cloud_status` then shows `error` or `login error` for every camera; its `accounts` attribute
   says which account it is. The log and the entities use numbers (account 1 is the first), never the email.
 - A camera that several accounts can see is only polled through the first of them.
+
+## Passwords
+Type each password into the settings once. After it has logged in, the bridge saves it in its own `/data` folder
+and the settings show `saved by the bridge` in its place, also under **Edit in YAML**. The same goes for
+`extra_accounts` and `mqtt_password`.
+
+- **To change a password,** type the new one over it, save and restart the add-on. If it is refused, it stays in
+  the settings so you can correct it.
+- **If you change an account's email or provider,** type its password again. A saved password belongs to one login.
+- **If you remove an account,** its saved password is deleted at the next start.
+- **Backups** of the add-on hold the saved passwords, so restoring one brings them back. After a reinstall, type
+  them again. The same goes if you go back to a version before 0.4.5 without restoring a backup.
+- Settings that use `!secret` names from `secrets.yaml` are left as they are.
+
+This hides the passwords, it doesn't encrypt them. The bridge has to be able to log in by itself, so anyone who can
+read the add-on's files or an unencrypted backup can still read them.
 
 ## Visits from the SD card (`visit_source: sd_poll`)
 With `sd_poll` the bridge stops asking the cloud which visits happened. Every `sd_poll_minutes` it opens the same
