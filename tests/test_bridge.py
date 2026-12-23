@@ -319,3 +319,12 @@ def test_a_camera_no_account_lists_goes_offline_once():
     for _ in range(5):
         b.note_missing_cameras(set())
     assert [(t, p["online"], p["battery"]) for t, p in b.sent] == [("t/camA/telemetry", False, None)]
+
+
+def test_media_folder_is_one_folder_name():
+    assert bridge.folder_name("vicohome") == "vicohome"
+    assert bridge.folder_name("Bird Cam") == "Bird Cam"
+    assert bridge.folder_name("../../config") == "config"
+    assert bridge.folder_name("a/b\\c") == "a_b_c"
+    assert bridge.folder_name("..") == "vicohome" and bridge.folder_name("") == "vicohome"
+    assert bridge.folder_name(None) == "vicohome"

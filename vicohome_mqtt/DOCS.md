@@ -123,7 +123,8 @@ again 2, 5, 15 and 30 minutes later. If it grew, the MP4 is made again under the
 and makes any kept clip that is still shorter than the cloud's video (or missing) again from a
 fresh link, three tries at most; so raising `clips_to_keep` brings back clips of recent visits.
 Note: Home Assistant serves `/config/www` at `/local/` **without a login**. Anyone given a link can open
-it. File names are the cloud's trace id for the visit, or, for visits read from the SD card, an id keyed
+it, and if your Home Assistant can be reached from the internet, so can the saved clips. Turn `save_clips`
+off if you don't want that. File names are the cloud's trace id for the visit, or, for visits read from the SD card, an id keyed
 with a random secret kept in the add-on's data folder, so a name can't be worked out from the time of a visit.
 Clips are also included in Home Assistant backups (another reason only the newest N are kept).
 

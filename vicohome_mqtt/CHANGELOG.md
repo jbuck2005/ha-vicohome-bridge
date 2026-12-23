@@ -21,6 +21,12 @@
   polls without it, `online` turns off and battery and Wi-Fi become unknown (0.4.5-dev.5).
 - Fix: after a restart the device showed the model as just "Camera" (0.4.5-dev.5). Discovery is sent again when
   the cloud's device list brings the model or a new name.
+- Hardening (0.4.5-dev.6). A clip's playlist goes to ffmpeg only when every address in it is https, and image
+  and playlist links from the cloud are fetched over https only. `media_folder` is kept to one folder name,
+  visit ids are matched whole, and an SD recording over 256 MB is refused. Workflow actions are pinned to
+  commits. Clip file names and saved clips are unchanged. Not yet proven on a real camera and Home Assistant.
+- Docs: saved clips are served by Home Assistant without a login; the note now says what that means when Home
+  Assistant can be reached from the internet (0.4.5-dev.6).
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the

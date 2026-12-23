@@ -32,7 +32,7 @@ from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seco
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5-dev.5"
+VERSION = "0.4.5-dev.6"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -90,6 +90,11 @@ def jpeg_frame(path: Path, at_s: float = 1.0, ffmpeg: str = "ffmpeg", timeout_s:
 
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "x"
+
+
+def folder_name(text: Any, default: str = "vicohome") -> str:
+    """One folder name from an option: no path separators and no leading dots, so it stays inside /media."""
+    return re.sub(r"[^A-Za-z0-9 _.-]+", "_", str(text or "")).strip(" ._") or default
 
 
 def load_options() -> dict[str, Any]:
@@ -265,6 +270,7 @@ class Bridge:
         self.last_error = ""
         self.last_ok: float | None = None
         self.tracker = Tracker(STATE_FILE, self.tz)
+        self.media_folder = folder_name(opts["media_folder"])
         self.api = cloud_api(opts, self.tracker)
         # A poll and a clip re-fetch (started from MQTT) never run at the same time.
         self.lock = threading.Lock()
@@ -440,7 +446,11 @@ class Bridge:
             LOG.warning("Home Assistant config folder not mapped; clips disabled")
             return None
         sub = slug(self.opts["clip_folder"])
-        return ClipMaker(root / "www" / sub, f"/local/{sub}", self.api.fetch_text)
+        # Plain http playlists only when an account's API was itself pointed at an http address (a test cloud).
+        clients = [acc.client for acc in getattr(self.api, "accounts", [])] or [self.api]
+        test_cloud = any(str(getattr(c, "base", "")).startswith("http://") for c in clients)
+        return ClipMaker(root / "www" / sub, f"/local/{sub}", self.api.fetch_text,
+                         schemes=("https", "http") if test_cloud else ("https",))
 
     def clip_keep(self, serial: str, now: float | None = None) -> int:
         """How many of a camera's newest clips to keep: the limit, or its visits of the last 24 hours if more.
@@ -887,7 +897,7 @@ class Bridge:
         when = datetime.fromtimestamp(rec["timestamp"], self.tz)
         ext = ".png" if ctype == "image/png" else ".jpg"
         cam = slug((self.tracker.cameras.get(rec["serial"]) or {}).get("name") or rec["serial"])
-        rel = Path(self.opts["media_folder"]) / cam / when.strftime("%Y-%m-%d") / \
+        rel = Path(self.media_folder) / cam / when.strftime("%Y-%m-%d") / \
             f"{when.strftime('%H%M%S')}_{slug(rec['bird'])}{ext}"
         path = MEDIA_ROOT / rel
         try:
@@ -914,7 +924,7 @@ class Bridge:
         if not self.opts["save_images"] or days <= 0 or now - self._last_cleanup < 6 * 3600:
             return
         self._last_cleanup = now
-        root = MEDIA_ROOT / self.opts["media_folder"]
+        root = MEDIA_ROOT / self.media_folder
         cutoff = datetime.fromtimestamp(now - days * 86400, self.tz).strftime("%Y-%m-%d")
         removed = 0
         for day_dir in root.glob("*/????-??-??"):
