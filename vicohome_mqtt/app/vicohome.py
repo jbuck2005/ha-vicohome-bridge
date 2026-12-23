@@ -36,7 +36,7 @@ DEFAULT_TENANT_ID = "vicoo"
 TOKEN_DOMAINS = ("vicohome.io", "vicoo.tech")
 
 # Error codes the API uses when the session is no longer valid.
-AUTH_ERROR_CODES = {-1024, -1025, -1026, -1027}
+AUTH_ERROR_CODES = {-1023, -1024, -1025, -1026, -1027}
 
 
 class VicohomeError(Exception):

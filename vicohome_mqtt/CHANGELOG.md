@@ -10,6 +10,9 @@
   later was only taken when the video's length changed too. The log now says when a link comes later, and when
   there is still none after 20 minutes (with the names of the fields the cloud sent, never their values).
   Not yet proven on a camera.
+- Fix: when the cloud said the login had expired (`LOG_IN_EXPIRED`, code -1023), the bridge took it for an
+  outage and kept retrying with the old token, so no visits came in, also after a restart (0.4.5-dev.3). It now
+  logs in again.
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the
