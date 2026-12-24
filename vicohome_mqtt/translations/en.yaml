@@ -57,6 +57,12 @@ configuration:
       How often the bridge may wake the camera to pull clips from its SD card (cloud_first and sd_only).
       A smaller number wakes the camera more often and can shorten a battery camera's run time; a larger
       number is gentler but makes SD-sourced clips appear later. No effect with cloud_only.
+  sd_night_pause:
+    name: Leave the camera alone at night
+    description: >-
+      On (default): the bridge doesn't wake the camera for its SD card after dark between 8 PM and 6:30 AM. Clips
+      still missing are fetched in the morning. Visits from the cloud keep arriving all night. No effect with
+      cloud_only.
   sd_rx_window_kb:
     name: SD receive window (kB)
     description: >-

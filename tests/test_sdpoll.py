@@ -43,6 +43,7 @@ def _fake(tmp_path, opts=None):
     b.mqtt = _Mqtt()
     b.events = []
     b._next_sd_poll = 0.0
+    b.night = None
     b._lan_ip = lambda: None
     b.ensure_discovery = lambda serial: None
     b.publish_clip_storage = lambda: None
