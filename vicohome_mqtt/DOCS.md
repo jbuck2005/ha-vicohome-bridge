@@ -1,13 +1,13 @@
 # Vicohome MQTT Bridge
 
-Polls the Vicohome cloud for your bird-feeder cameras and publishes them to Home Assistant
-over MQTT (with discovery). Needs the Mosquitto broker add-on and the MQTT integration.
+Polls the Vicohome or Birdnee cloud for your bird-feeder cameras and publishes them to Home Assistant
+over MQTT (with discovery). It can use several accounts at once. Needs the Mosquitto broker add-on and the MQTT integration.
 
 ## Supported services
 
 | Service | `provider` | Status | Cameras seen working |
 |---|---|---|---|
-| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder |
+| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini (new, a few visits so far) |
 | **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); not tested by me yet | Birdnee Harymor feeder (tested by the contributor) |
 
 Birdnee cameras run on the same camera cloud as Vicohome; only the sign-in goes through Birdnee's own account
@@ -15,12 +15,27 @@ service first. Pick the service your account was created in with the `provider` 
 with `region` (`us` or `eu`). Other cameras on these two services will probably work but haven't been tried. If
 you run one, a report in an issue is very welcome.
 
+### Tested cameras
+
+| Camera | Service | Works | Not tested |
+|---|---|---|---|
+| Vicohome CG625 | Vicohome | Visits, snapshots, cloud clips, SD card clips (these can stall part-way), battery and Wi-Fi | |
+| isYoung G19, sold online as G08mini (firmware 1.19.900) | Vicohome | Found automatically; visits, cloud clips, battery, Wi-Fi and status | SD card clips: mine has no card |
+| Birdnee Harymor feeder | Birdnee | Tested by the contributor | By me: everything |
+
+The isYoung G19's model is on the sticker on its back. Mine was sold online as a G08mini; others sold under that
+name may be a different model, so check the sticker. Update a G19's firmware before adding it. On firmware
+1.10.5 none of my G19's visits had a clip; on 1.19.900 its first two visits each saved a 10-second one. The
+feeder moved to another account at about the same time, so I can't say for sure that the firmware made the
+difference.
+
 ## Setup
 1. Use a **separate account** shared from the main one (the Vicohome and Birdnee apps both let you
    share a camera). Logging in here can sign that account out of the phone app.
 2. Choose `provider` (`vicohome` or `birdnee` — match the app your account was created in), fill in
    `email` and `password`, start the add-on, and watch the log for `MQTT connected` and
-   `new event(s) (initial history load)`.
+   `new event(s) (initial history load)`. Once the login has worked, the settings show `saved by the bridge` in
+   place of the password (see Passwords).
 3. Only run ONE bridge per camera account (stop any other Vicohome add-on). For cameras on other accounts, add
    those accounts to this bridge (see More than one account) instead of running a second copy.
 
@@ -50,7 +65,7 @@ any dashboard or automation that uses the old ids.
 | `provider` | vicohome | `vicohome` or `birdnee`: the app the account was created in (`birdnee` is for Birdnee feeder cameras such as the CG625-BD2). |
 | `email`, `password` | | The Vicohome or Birdnee account (see Setup). Never logged, and moved out of the settings once it works: see Passwords. |
 | `region` | us | `us` or `eu`: the cloud region of the account. |
-| `extra_accounts` | (none) | More accounts to poll as well. See More than one account. |
+| `extra_accounts` | (none) | More accounts to poll as well, shown as More accounts on the Configuration tab. See More than one account. |
 | `api_base_override` | | Leave empty. Only for testing against another API server. |
 | `poll_interval` | 60 | Seconds between cloud polls (30-3600). |
 | `bootstrap_hours` | 24 | History loaded on the very first start (no events fired for it). |
@@ -75,10 +90,13 @@ any dashboard or automation that uses the old ids.
 | `base_topic` | vicohome_mqtt | MQTT topic root. |
 | `discovery_prefix` | homeassistant | Home Assistant's MQTT discovery prefix. |
 | `log_level` | info | `debug`, `info`, `warning` or `error`. |
-| `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password` | (Supervisor) | Only needed for an external broker. |
+| `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password` | (Supervisor) | Only needed for an external broker. The password is moved out of the settings once it works: see Passwords. |
 
 ## More than one account
-`email`, `password`, `provider` and `region` are the first account. List any others under `extra_accounts`:
+`email`, `password`, `provider` and `region` are the first account. Add any others under **More accounts** on the
+add-on's Configuration tab, then save and restart the add-on. Type each password once, as it is.
+
+If your Configuration tab has no fields for them, choose **Edit in YAML** and type them like this:
 
 ```yaml
 extra_accounts:
@@ -92,12 +110,29 @@ extra_accounts:
 
 `provider` and `region` can be left out (`vicohome` and `us`). All other options apply to every account.
 
+After an account has logged in, the bridge keeps its password and the settings show `saved by the bridge` in its
+place. Reload the page to see it. This is how it should look, and there is nothing to fix or fill in:
+
+```yaml
+extra_accounts:
+  - email: second@example.com
+    password: saved by the bridge
+  - email: third@example.com
+    password: saved by the bridge
+    provider: birdnee
+    region: eu
+```
+
+To add another account later, leave the `saved by the bridge` entries as they are and type only the new account's
+password. See [Passwords](#passwords) for changing one.
+
 - Entities, history and clips belong to the camera, not the account: a camera moved from one listed account to
   another keeps them.
 - When an account is first added, its visits of the last `bootstrap_hours` are loaded without firing events.
-- If one account fails, the others carry on, and its visits of up to the last 24 hours are picked up when it is
-  back. `sensor.<cam>_cloud_status` then shows `error` or `login error` for every camera; its `accounts` attribute
-  says which account it is. The log and the entities use numbers (account 1 is the first), never the email.
+- If one account fails, the others are meant to carry on (so far only covered by automated tests), and its
+  visits of up to the last 24 hours are picked up when it is back. `sensor.<cam>_cloud_status` then shows
+  `error` or `login error` for every camera; its `accounts` attribute says which account it is. The log and the
+  entities use numbers (account 1 is the first), never the email.
 - A camera that several accounts can see is only polled through the first of them.
 
 ## Passwords
@@ -145,8 +180,9 @@ and makes any kept clip that is still shorter than the cloud's video (or missing
 fresh link, three tries at most; so raising `clips_to_keep` brings back clips of recent visits.
 Note: Home Assistant serves `/config/www` at `/local/` **without a login**. Anyone given a link can open
 it, and if your Home Assistant can be reached from the internet, so can the saved clips. Turn `save_clips`
-off if you don't want that. File names are the cloud's trace id for the visit, or, for visits read from the SD card, an id keyed
-with a random secret kept in the add-on's data folder, so a name can't be worked out from the time of a visit.
+off if you don't want that. File names are the cloud's trace id for the visit, or, for visits read from the SD
+card, an id keyed with a random secret kept in the add-on's data folder, so a name can't be worked out from the
+time of a visit.
 Clips are also included in Home Assistant backups (another reason only the newest N are kept).
 
 ### SD card as a clip source
@@ -214,10 +250,18 @@ network, not the host network, and opens no ports. If something is blocked, the 
 (Settings > System > Logs, then **Host**) shows an `apparmor="DENIED"` line naming `vicohome_mqtt` and the
 path; please open an issue with that line (remove anything private from it first).
 
-## How it differs from the original vicohome-bridge add-on
-- Only **new** events are published, oldest first, so "last" is always the newest visit
-  (the old add-on re-sent the whole day newest-first, leaving the oldest one as "last").
-- Times come from the API's unix timestamps (no timezone guessing).
-- The snapshot is published as image bytes; HA keeps it even after the cloud link expires.
-- A proper MQTT last-will marks entities unavailable if the bridge dies.
-- The add-on never logs the password, token or MQTT credentials, at any log level.
+## How it differs from KIWIDUDE564's vicohome-bridge-addon
+This add-on was inspired by [KIWIDUDE564/vicohome-bridge-addon](https://github.com/KIWIDUDE564/vicohome-bridge-addon),
+and I'm grateful for it. This is a separate add-on, written from scratch, and shares no code with it. The
+comparison was checked against the code of its version 2.0.0 in December 2026; it may have changed since.
+
+- **Events:** this add-on publishes only new visits, oldest first, so "last" is always the newest one.
+  KIWIDUDE564's publishes every event it gets on each poll, in the order they come. In use that was newest first,
+  which left the oldest one as "last".
+- **Times:** they come from the API's unix timestamps. KIWIDUDE564's gets them as local time without a time zone.
+- **Snapshot:** it is published as image bytes, so Home Assistant keeps it after the cloud link expires.
+  KIWIDUDE564's passes on the cloud link.
+- **Going offline:** both mark themselves offline on a normal stop. This one also sets an MQTT last will, so its
+  entities become unavailable after a crash or a lost connection too.
+
+This add-on never logs the password, token or MQTT credentials, at any log level.

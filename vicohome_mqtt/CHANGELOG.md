@@ -37,6 +37,10 @@
   `sensor.zhi_neng_she_xiang_ji_battery` (0.4.5-dev.8). It now gets ids from the model the cloud reports, such as
   `sensor.vicohome_cg625_bd2_tng19_battery` for an isYoung G19. Entities Home Assistant already has keep their ids
   and history; the add-on docs say how to change them.
+- Docs (0.4.5-dev.9): the isYoung G19 (sold online as G08mini) is listed as a tested camera, with what works and
+  what isn't tested. More than one account shows how to add accounts and how the list looks once the passwords are
+  saved. The comparison names KIWIDUDE564's add-on, links to it and was checked against its version 2.0.0. The
+  option texts say what happens to a password. Nothing in how the bridge works has changed.
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the
