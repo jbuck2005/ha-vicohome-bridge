@@ -7,7 +7,7 @@ over MQTT (with discovery). It can use several accounts at once. Needs the Mosqu
 
 | Service | `provider` | Status | Cameras seen working |
 |---|---|---|---|
-| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini (new, a few visits so far) |
+| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini |
 | **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); not tested by me yet | Birdnee Harymor feeder (tested by the contributor) |
 
 Birdnee cameras run on the same camera cloud as Vicohome; only the sign-in goes through Birdnee's own account
@@ -24,10 +24,9 @@ you run one, a report in an issue is very welcome.
 | Birdnee Harymor feeder | Birdnee | Tested by the contributor | By me: everything |
 
 The isYoung G19's model is on the sticker on its back. Mine was sold online as a G08mini; others sold under that
-name may be a different model, so check the sticker. Update a G19's firmware before adding it. On firmware
-1.10.5 none of my G19's visits had a clip; on 1.19.900 its first two visits each saved a 10-second one. The
-feeder moved to another account at about the same time, so I can't say for sure that the firmware made the
-difference.
+name may be a different model, so check the sticker. Update a G19's firmware before adding it: on 1.10.5 none of
+my G19's visits had a clip, and on 1.19.900 they do. The feeder moved to another account at about the same time,
+so I can't say for sure that the firmware made the difference.
 
 ## Setup
 1. Use a **separate account** shared from the main one (the Vicohome and Birdnee apps both let you
