@@ -35,7 +35,7 @@ from night import Night
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5"
+VERSION = "0.4.6-dev.1"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -327,7 +327,9 @@ class Bridge:
         self._next_sd_fetch = 0.0   # next time the camera may be woken for SD clips (sd_fetch_hours)
         self._next_sd_poll = 0.0    # next SD-card visit poll (visit_source sd_poll)
         uses_card = clip_mode(opts) != "cloud_only" and (self.clips or self.sd_polling())
-        self.night = Night(self.tz) if uses_card and opts["sd_night_pause"] else None   # None: no night pause
+        self.night = None   # None: no night pause
+        if uses_card and opts["sd_night_pause"]:
+            self.night = Night(self.tz, opts.get("latitude"), opts.get("longitude"))
 
     # ---- MQTT -----------------------------------------------------------
     def _mqtt_client(self) -> mqtt.Client:

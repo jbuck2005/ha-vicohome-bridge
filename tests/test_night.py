@@ -71,6 +71,44 @@ def test_unknown_places():
     assert not is_night("Etc/GMT+5", 2026, 12, 20, 23, 0)
 
 
+def test_a_location_beats_the_time_zones_city():
+    # Miami shares New York's time zone, but its December sunset is an hour later (5:33 PM against 4:31 PM).
+    eastern, when = ZoneInfo("America/New_York"), at("America/New_York", 2026, 12, 20, 17, 30)
+    assert night.Night(eastern).at(when)
+    assert not night.Night(eastern, 25.8, -80.2).at(when) and not night.Night(eastern, "26", "-80").at(when)
+    assert night.Night(eastern, 26, -80).at(when + 3600)
+    assert night.Night(ZoneInfo("UTC"), 26, -80).at(when + 3600)     # a location is enough without a city
+    assert night.Night(ZoneInfo("Africa/Libreville"), 0, 9).place == (0, 9)   # 0 is a real latitude
+
+
+def test_whole_degrees_are_close_enough():
+    zone = ZoneInfo("Europe/Berlin")
+    exact, rough = night.Night(zone, 52.49, 13.49), night.Night(zone, 52, 13)
+    for month in (3, 6, 12):
+        noon = at("Europe/Berlin", 2026, month, 21, 12)
+        assert sum(exact.at(noon + 60 * i) != rough.at(noon + 60 * i) for i in range(1440)) <= 12
+
+
+@pytest.mark.parametrize("zone, lat, lon", [
+    ("America/Chicago", 41, 87), ("America/Chicago", -41, -87), ("Australia/Sydney", 33, 151),   # a wrong sign
+    ("America/Chicago", 41, None), ("America/Chicago", None, -87), ("America/Chicago", "", -87),
+    ("America/Chicago", 141, -87), ("America/Chicago", float("nan"), -87), ("America/Chicago", "x", "y")])
+def test_a_location_that_cannot_be_right_is_ignored(zone, lat, lon, caplog):
+    assert night.Night(ZoneInfo(zone), lat, lon).place == night.zone_place(zone)
+    said = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(said) == 1 and not any(ch.isdigit() for ch in said[0])   # the values stay out of the log
+
+
+def test_every_zones_own_city_fits_it():
+    rows = (night.files("tzdata") / "zoneinfo" / "zone.tab").read_text().splitlines()
+    for zone in (r.split("\t")[2] for r in rows if not r.startswith("#")):
+        for month in (1, 7):
+            city = night.zone_place(zone)
+            assert night.location(*city, ZoneInfo(zone), city, at("UTC", 2026, month, 1)) == city, zone
+    kashgar = ZoneInfo("Asia/Shanghai")   # the widest gap between clock and sun
+    assert night.location(39, 76, kashgar, night.zone_place("Asia/Shanghai"), at("UTC", 2026, 7, 1)) == (39, 76)
+
+
 def test_backfill_waits_for_morning_and_loses_nothing(monkeypatch, caplog):
     calls = []
     monkeypatch.setattr(sdfetch, "fetch_sd_clips",
@@ -126,4 +164,5 @@ def test_the_pause_is_on_by_default_and_can_be_turned_off(tmp_path, monkeypatch)
     opts = {**bridge.load_options(), "email": "a@example.com", "password": "x"}
     assert bridge.Bridge(opts).night.place
     assert bridge.Bridge({**opts, "sd_night_pause": False}).night is None
+    assert bridge.Bridge({**opts, "latitude": 42.0, "longitude": -88.0}).night.place == (42, -88)
     assert bridge.Bridge({**opts, "clip_source": "cloud_only"}).night is None

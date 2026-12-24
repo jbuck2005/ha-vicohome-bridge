@@ -1,5 +1,5 @@
 name: "Vicohome MQTT Bridge"
-version: "0.4.5"
+version: "0.4.6-dev.1"
 slug: "vicohome_mqtt"
 description: "Vicohome and Birdnee bird-feeder cameras in Home Assistant over MQTT: newest bird, snapshot image, visit events, battery and Wi-Fi."
 url: "https://github.com/jbuck2005/ha-vicohome-bridge"
@@ -67,6 +67,8 @@ schema:
   sd_send_audio: bool
   sd_delayed_ack: bool
   sd_night_pause: bool
+  latitude: float(-90,90)?
+  longitude: float(-180,180)?
   visit_source: list(cloud|sd_poll)
   sd_poll_minutes: int(15,1440)
   clips_to_keep: int(1,5000)
