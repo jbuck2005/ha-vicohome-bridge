@@ -19,6 +19,7 @@ import signal
 import sys
 import threading
 import time
+import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,15 +28,21 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import paho.mqtt.client as mqtt
 import requests
 
+from accounts import Accounts
 from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seconds
+from logins import SAVED, Logins, account_key, mqtt_key
+from night import Night
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
 SD_KEY_FILE = "/data/sd_key"
+TOKEN_FILE = "/data/token.json"
+EXTRA_TOKEN_FILE = "/data/token-{}.json"   # one for each of extra_accounts
+LOGINS_FILE = "/data/logins.json"          # the passwords, once they are out of the settings
 MEDIA_ROOT = Path("/media")
 RECENT_IN_ATTRIBUTES = 10
 # Clip repair: how often the kept visits of the last REPAIR_WINDOW_S are checked against the cloud,
@@ -43,9 +50,11 @@ RECENT_IN_ATTRIBUTES = 10
 REPAIR_EVERY_S = 3600
 SD_STATS_DAYS = 14          # days of SD card run counts kept in the state file and the sensor
 KEEP_RECENT_S = 24 * 3600   # clips this young are kept past the limit on a busy day (up to clips_max)
+NO_LINK_AFTER_S = 20 * 60   # log a visit the cloud still lists without a video link this long after it
 REPAIR_FIRST_AFTER_S = 120
 REPAIR_WINDOW_S = 48 * 3600
 MAX_REPAIRS = 3
+GONE_AFTER_POLLS = 3   # device lists in a row without a camera before it is shown as offline
 # SD-card backfill: when the cloud clip is incomplete (receivedAllSlice false) and the camera has a
 # card, pull the full recording from the card over WebRTC. Each fetch wakes the battery camera and
 # briefly signs the phone app out, so it is capped per cycle and tried a limited number of times.
@@ -65,6 +74,8 @@ SD_POLL_WARN_BELOW = 30
 SD_SETTLE_S = 90
 SD_POLL_OVERLAP_S = 900
 SD_POLL_MAX_FETCH = 30
+# A read looks back a day at most, or, after the first one, far enough to cover the longest interval plus a night.
+SD_POLL_LOOKBACK_FIRST_S, SD_POLL_LOOKBACK_S = 24 * 3600, 48 * 3600
 # Re-fetch clips button: how many hours back the manual re-fetch lists by default, and its ceiling.
 REFETCH_HOURS_DEFAULT, REFETCH_HOURS_MAX = 2, 24
 # HA serves <config>/www at /local/. New-style map "homeassistant_config" mounts it at /homeassistant.
@@ -87,16 +98,32 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "x"
 
 
+def id_prefix(name: str, model: str) -> str | None:
+    """The start of a camera's entity ids when Home Assistant can't make readable ones from its name, else None.
+
+    Some cameras come with a Chinese factory name, which Home Assistant spells out in pinyin. Accented, Cyrillic
+    and other names it can spell out are left to it."""
+    if not any(unicodedata.name(ch, "").startswith("CJK ") for ch in name):
+        return None
+    return f"vicohome_{slug(model)}"
+
+
+def folder_name(text: Any, default: str = "vicohome") -> str:
+    """One folder name from an option: no path separators and no leading dots, so it stays inside /media."""
+    return re.sub(r"[^A-Za-z0-9 _.-]+", "_", str(text or "")).strip(" ._") or default
+
+
 def load_options() -> dict[str, Any]:
     defaults = {
         "provider": "vicohome", "email": "", "password": "", "region": "us",
         "api_base_override": "", "birdnee_base_override": "",
+        "extra_accounts": [],
         "poll_interval": 60, "bootstrap_hours": 24, "base_topic": "vicohome_mqtt",
         "discovery_prefix": "homeassistant", "image_source": "keyshot",
         "save_images": True, "media_folder": "vicohome", "retention_days": 30,
         "motion_seconds": 60, "log_level": "info",
         "save_clips": True, "clips_to_keep": 60, "clips_max": 600, "clip_folder": "vicohome",
-        "clip_source": "cloud_first", "sd_fetch_hours": 1, "sd_rx_window_kb": 1024, "sd_chunk_kb": 0, "sd_nat_candidate": True, "sd_send_audio": True, "sd_delayed_ack": True,
+        "clip_source": "cloud_first", "sd_fetch_hours": 1, "sd_rx_window_kb": 1024, "sd_chunk_kb": 0, "sd_nat_candidate": True, "sd_send_audio": True, "sd_delayed_ack": True, "sd_night_pause": True,
         "visit_source": "cloud", "sd_poll_minutes": SD_POLL_MINUTES_DEFAULT,
         "mqtt_host": "", "mqtt_port": 1883, "mqtt_username": "", "mqtt_password": "",
     }
@@ -188,11 +215,16 @@ def legacy_sd_trace_id(serial: str, ts: float) -> str:
     return f"sd-{hashlib.sha256(serial.encode()).hexdigest()[:6]}-{int(ts)}"
 
 
-def mqtt_settings(opts: dict[str, Any]) -> dict[str, Any]:
+def mqtt_settings(opts: dict[str, Any], logins: Logins | None = None) -> dict[str, Any]:
     if opts.get("mqtt_host"):
+        password = opts.get("mqtt_password")
+        if logins:
+            password = logins.password(mqtt_key(opts), password)
+        if opts.get("mqtt_password") == SAVED and password in ("", SAVED):
+            raise SystemExit("There is no saved password for this MQTT broker and user: type mqtt_password again")
         return {"host": opts["mqtt_host"], "port": int(opts.get("mqtt_port") or 1883),
                 "username": opts.get("mqtt_username") or None,
-                "password": opts.get("mqtt_password") or None}
+                "password": password or None}
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
         raise SystemExit("No mqtt_host option and no SUPERVISOR_TOKEN: cannot find the MQTT broker")
@@ -202,6 +234,54 @@ def mqtt_settings(opts: dict[str, Any]) -> dict[str, Any]:
     data = resp.json().get("data") or {}
     return {"host": data["host"], "port": int(data.get("port", 1883)),
             "username": data.get("username"), "password": data.get("password")}
+
+
+def cloud_api(opts: dict[str, Any], tracker: Tracker, store: Logins | None = None) -> VicohomeClient | Accounts:
+    """The cloud client: a plain one for one account, or Accounts when `extra_accounts` has any."""
+    logins = [opts] + [a for a in opts.get("extra_accounts") or [] if isinstance(a, dict)]
+    usable: dict[str, tuple[int, VicohomeClient]] = {}   # account key -> its number in the log, and its client
+    listed = {mqtt_key(opts)}   # the logins whose saved password is kept
+    for number, login in enumerate(logins, 1):
+        email, password = str(login.get("email") or "").strip(), login.get("password") or ""
+        provider = login.get("provider") or "vicohome"
+        key = account_key(login)
+        listed.add(key)
+        if store and email:
+            password = store.password(key, password)
+            if not password and login.get("password") == SAVED:
+                LOG.error("There is no saved password for account %d (was its email or provider changed?): type "
+                          "the password again in the add-on configuration", number)
+                continue
+        if not email or not password:
+            LOG.error("Account %d needs both an email and a password; leaving it out", number)
+            continue
+        if key in usable:
+            LOG.error("Account %d is the same as account %d; using it once", number, usable[key][0])
+            continue
+        usable[key] = number, VicohomeClient(
+            email, password, login.get("region") or "us", login.get("api_base_override") or "",
+            token_file=TOKEN_FILE if login is opts else EXTRA_TOKEN_FILE.format(key), provider=provider,
+            birdnee_base=login.get("birdnee_base_override") or "")
+        if store:
+            store.watch(key, login.get("password"), usable[key][1].password_works)
+    if not usable:
+        raise SystemExit("No account to use: check 'email' and 'password' in the add-on configuration")
+    if store:
+        store.keep_only(listed)
+    for path in Path(EXTRA_TOKEN_FILE).parent.glob(Path(EXTRA_TOKEN_FILE).name.format("*")):
+        if path.stem.split("-")[-1] not in usable:
+            path.unlink(missing_ok=True)   # the login of an account that was removed
+    if len(usable) == 1:
+        tracker.account_polls.clear()
+        return next(iter(usable.values()))[1]
+    if tracker.bootstrapped and not tracker.account_polls:
+        # Accounts were just added: the first one carries on from the bridge's last poll.
+        tracker.account_polls[next(iter(usable))] = tracker.last_poll or time.time()
+    for key in set(tracker.account_polls) - set(usable):
+        del tracker.account_polls[key]
+    LOG.info("Using %d accounts", len(usable))
+    return Accounts([(n, key, client) for key, (n, client) in usable.items()], tracker.account_polls,
+                    max(30, int(opts["poll_interval"])))
 
 
 class Bridge:
@@ -218,15 +298,15 @@ class Bridge:
         self.refetch_hours_topic = f"{self.base}/clips/refetch_hours"
         self.sd_test_topic = f"{self.base}/clips/sd_test"
         self.stop = threading.Event()
-        self.discovered: set[str] = set()
+        self.discovered: dict[str, dict[str, Any]] = {}   # serial -> the device details last sent to HA
+        self.missing: dict[str, int] = {}   # serial -> device lists in a row without that camera
         self.device_info: dict[str, Device] = {}
         self.last_error = ""
         self.last_ok: float | None = None
         self.tracker = Tracker(STATE_FILE, self.tz)
-        self.api = VicohomeClient(opts["email"], opts["password"], opts["region"],
-                                  opts.get("api_base_override") or "",
-                                  provider=opts.get("provider") or "vicohome",
-                                  birdnee_base=opts.get("birdnee_base_override") or "")
+        self.media_folder = folder_name(opts["media_folder"])
+        self.logins = Logins(LOGINS_FILE, OPTIONS_FILE)
+        self.api = cloud_api(opts, self.tracker, self.logins)
         # A poll and a clip re-fetch (started from MQTT) never run at the same time.
         self.lock = threading.Lock()
         self.refetch_hours = REFETCH_HOURS_DEFAULT
@@ -235,19 +315,25 @@ class Bridge:
         self._refetch_hours_known = False
         self.last_refetch: dict[str, Any] | None = None
         self.clips: ClipMaker | None = None
+        self.mqtt_ok = False   # the broker has accepted the login since the start
         self.mqtt = self._mqtt_client()
         self._last_cleanup = 0.0
         self.clips = self._clip_maker()
         self.budget = ClipBudget(self.tracker.clip_budget, int(self.opts["clips_to_keep"]),
                                  int(self.opts["clips_max"]))
+        self._no_link: set[str] = set()   # visits already logged as having no video link
         self._last_save = 0.0
         self._next_repair = time.time() + REPAIR_FIRST_AFTER_S
         self._next_sd_fetch = 0.0   # next time the camera may be woken for SD clips (sd_fetch_hours)
         self._next_sd_poll = 0.0    # next SD-card visit poll (visit_source sd_poll)
+        uses_card = clip_mode(opts) != "cloud_only" and (self.clips or self.sd_polling())
+        self.night = Night(self.tz) if uses_card and opts["sd_night_pause"] else None   # None: no night pause
 
     # ---- MQTT -----------------------------------------------------------
     def _mqtt_client(self) -> mqtt.Client:
-        cfg = mqtt_settings(self.opts)
+        cfg = mqtt_settings(self.opts, self.logins)
+        if self.opts.get("mqtt_host"):
+            self.logins.watch(mqtt_key(self.opts), self.opts.get("mqtt_password"), lambda: self.mqtt_ok)
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"vicohome-mqtt-{os.getpid()}")
         if cfg["username"]:
             client.username_pw_set(cfg["username"], cfg["password"])
@@ -265,6 +351,7 @@ class Bridge:
             LOG.error("MQTT connect failed: %s", reason)
             return
         LOG.info("MQTT connected")
+        self.mqtt_ok = True
         client.publish(self.status_topic, "online", qos=1, retain=True)
         client.subscribe(f"{self.prefix}/status")
         client.message_callback_add(f"{self.prefix}/status", self._on_ha_status)
@@ -305,10 +392,13 @@ class Bridge:
         avail = {"availability_topic": self.status_topic}
         dev = self._device(serial)
         uid = f"vicohome_mqtt_{serial}"
+        ids = id_prefix(dev["name"], dev["model"])
 
         def cfg(component: str, key: str, body: dict[str, Any]) -> None:
             body = {**body, **avail, "unique_id": f"{uid}_{key}", "device": dev}
             body.setdefault("has_entity_name", True)
+            if ids:   # only used for entities Home Assistant doesn't know yet; it keeps the ids it has
+                body["default_entity_id"] = f"{component}.{ids}_{slug(body['name'])}"
             body.setdefault("origin", {"name": "ha-vicohome-mqtt", "sw_version": VERSION})
             self.pub(f"{self.prefix}/{component}/{uid}/{key}/config", body)
 
@@ -382,10 +472,12 @@ class Bridge:
                 "name": "Re-fetch hours", "icon": "mdi:history", "entity_category": "config",
                 "command_topic": f"{self.refetch_hours_topic}/set", "state_topic": self.refetch_hours_topic,
                 "min": 1, "max": REFETCH_HOURS_MAX, "step": 1, "mode": "box", "unit_of_measurement": "h"})
-        self.discovered.add(serial)
+        self.discovered[serial] = dev
 
     def ensure_discovery(self, serial: str) -> None:
-        if serial not in self.discovered:
+        """Send discovery once, and again when the name or model changes: after a restart it first goes out
+        before the cloud's device list is in, so without the model."""
+        if self.discovered.get(serial) != self._device(serial):
             LOG.info("Publishing Home Assistant discovery for camera %s", serial)
             self._publish_discovery(serial)
 
@@ -398,10 +490,14 @@ class Bridge:
             LOG.warning("Home Assistant config folder not mapped; clips disabled")
             return None
         sub = slug(self.opts["clip_folder"])
-        return ClipMaker(root / "www" / sub, f"/local/{sub}", self.api.fetch_text)
+        # Plain http playlists only when an account's API was itself pointed at an http address (a test cloud).
+        clients = [acc.client for acc in getattr(self.api, "accounts", [])] or [self.api]
+        test_cloud = any(str(getattr(c, "base", "")).startswith("http://") for c in clients)
+        return ClipMaker(root / "www" / sub, f"/local/{sub}", self.api.fetch_text,
+                         schemes=("https", "http") if test_cloud else ("https",))
 
-    def clip_keep(self, now: float | None = None) -> int:
-        """How many of the newest clips to keep: the limit, or every visit of the last 24 hours if more.
+    def clip_keep(self, serial: str, now: float | None = None) -> int:
+        """How many of a camera's newest clips to keep: the limit, or its visits of the last 24 hours if more.
 
         A busy day can have more visits than the limit (it only grows at the next midnight audit), and
         pruning by count alone would delete that morning's clips. Recent clips are kept up to clips_max,
@@ -409,7 +505,7 @@ class Bridge:
         """
         cap = self.budget.cap
         now = time.time() if now is None else now
-        recent = sum(1 for r in self.tracker.newest(self.budget.maximum) if r["timestamp"] >= now - KEEP_RECENT_S)
+        recent = sum(1 for r in self.tracker.recent(serial, self.budget.maximum) if r["timestamp"] >= now - KEEP_RECENT_S)
         if recent <= cap:
             return cap
         try:
@@ -419,6 +515,13 @@ class Bridge:
         if free is not None and free < ClipBudget.MIN_FREE_BYTES_TO_GROW:
             return cap
         return min(self.budget.maximum, recent)
+
+    def kept_visits(self, now: float | None = None) -> list[dict[str, Any]]:
+        """The visits whose clips are kept, newest first. Each camera has the limit to itself, so one
+        camera's visits (with or without a clip) never push out another's clips."""
+        recs = [r for serial in self.tracker.cameras
+                for r in self.tracker.recent(serial, self.clip_keep(serial, now))]
+        return sorted(recs, key=lambda r: r["timestamp"], reverse=True)
 
     def handle_clips(self) -> None:
         if not self.clips:
@@ -432,12 +535,11 @@ class Bridge:
             self.tracker.set_field(serial, trace_id, "clip_seconds", seconds)
             changed.add(serial)
         self.clips.saved.clear()
-        keep_n = self.clip_keep()
-        keep = [r["trace_id"] for r in self.tracker.newest(keep_n)]
+        keep = [r["trace_id"] for r in self.kept_visits()]
         removed = self.clips.prune(keep)
         if removed:
-            LOG.info("Removed %d old clip(s) to keep the newest %d%s", removed, len(keep),
-                     f" (the last 24 hours; limit {self.budget.cap})" if keep_n > self.budget.cap else "")
+            LOG.info("Removed %d old clip(s); keeping the newest %d per camera, or the last 24 hours if more",
+                     removed, self.budget.cap)
             keep_set = set(keep)
             for cam in self.tracker.cameras.values():
                 for rec in cam.get("history", []):
@@ -462,7 +564,7 @@ class Bridge:
         if not self.clips or now < self._next_repair:
             return
         self._next_repair = now + REPAIR_EVERY_S
-        recs = [r for r in self.tracker.newest(self.clip_keep(now))
+        recs = [r for r in self.kept_visits(now)
                 if now - REPAIR_WINDOW_S <= r["timestamp"] <= now - TRUST_AFTER_S
                 and int(r.get("clip_repairs") or 0) < MAX_REPAIRS and not self.clips.busy(r["trace_id"])]
         if not recs:
@@ -508,7 +610,8 @@ class Bridge:
         (receivedAllSlice false) whose clip is shorter than the cloud's; with sd_only the card is the
         source and every kept visit without a clip is fetched. Each run wakes the battery camera once and
         briefly signs the phone app out (one live session per camera), so wakes are spaced by sd_fetch_hours
-        and capped per cycle. cloud_only never touches the card.
+        and capped per cycle. At night nothing is fetched (sd_night_pause); the visits wait for the first run of
+        the morning. cloud_only never touches the card.
         """
         mode = clip_mode(self.opts)
         if mode == "cloud_only":
@@ -532,7 +635,7 @@ class Bridge:
                 if have is not None and have > (ev.period or 0) + PERIOD_SLACK_S:
                     continue  # our clip is already as long as anything; nothing to gain
             want[serial].append((trace_id, rec["timestamp"]))
-        if not want:
+        if not want or (self.night and self.night.resting(now)):
             return
         # One camera wake per run; space the wakes out per the user's setting to spare the battery.
         interval = max(1, min(SD_FETCH_HOURS_MAX,
@@ -662,7 +765,7 @@ class Bridge:
     def sd_test(self, count: int) -> dict[str, int] | None:
         """Fetch each camera's newest visits from the card now, even if their clips exist.
 
-        A test of the SD link: it ignores clip_source cloud_first, sd_fetch_hours and the retry cap,
+        A test of the SD link: it ignores clip_source cloud_first, sd_fetch_hours, the night pause and the retry cap,
         and leaves the regular backfill window alone. cloud_only still never wakes the camera.
         """
         try:
@@ -741,7 +844,7 @@ class Bridge:
         free = shutil.disk_usage(self.clips.folder.parent).free if self.clips.folder.parent.exists() else None
         for day in days:
             if self.tracker.day_complete(day):
-                self.budget.audit(day, self.tracker.daily.get(day, 0), free)
+                self.budget.audit(day, self.tracker.busiest(day), free)   # the limit is per camera
             else:
                 self.budget.state["last_audit_day"] = day
                 LOG.info("Clip audit %s skipped: the bridge did not see the whole day", day)
@@ -789,7 +892,7 @@ class Bridge:
                 self.tracker.refresh(events)
                 urls = {e.trace_id: e.video_url for e in events}
                 visits = [(r["trace_id"], urls.get(r["trace_id"], ""))
-                          for r in self.tracker.newest(self.clip_keep(now))
+                          for r in self.kept_visits(now)
                           if r["timestamp"] >= start and r.get("clip_src") != "sd"]   # card clips are whole
                 counts = self.clips.refetch(visits)
                 self.last_refetch = {"time": datetime.fromtimestamp(now, self.tz).isoformat(timespec="seconds"),
@@ -813,7 +916,7 @@ class Bridge:
             free = None
         st = self.budget.state
         self.pub(f"{self.base}/clips", {
-            "size_mb": round(size / 1024 ** 2, 1), "count": len(files), "limit": self.budget.cap, "keeping": self.clip_keep(),
+            "size_mb": round(size / 1024 ** 2, 1), "count": len(files), "limit": self.budget.cap, "keeping": len(self.kept_visits()),
             "minimum": self.budget.minimum, "maximum": self.budget.maximum,
             "full_streak": st.get("full_streak", 0), "light_streak": st.get("light_streak", 0),
             "today_visits": self.tracker.daily.get(self.tracker.day_of(time.time()), 0),
@@ -839,7 +942,7 @@ class Bridge:
         when = datetime.fromtimestamp(rec["timestamp"], self.tz)
         ext = ".png" if ctype == "image/png" else ".jpg"
         cam = slug((self.tracker.cameras.get(rec["serial"]) or {}).get("name") or rec["serial"])
-        rel = Path(self.opts["media_folder"]) / cam / when.strftime("%Y-%m-%d") / \
+        rel = Path(self.media_folder) / cam / when.strftime("%Y-%m-%d") / \
             f"{when.strftime('%H%M%S')}_{slug(rec['bird'])}{ext}"
         path = MEDIA_ROOT / rel
         try:
@@ -866,7 +969,7 @@ class Bridge:
         if not self.opts["save_images"] or days <= 0 or now - self._last_cleanup < 6 * 3600:
             return
         self._last_cleanup = now
-        root = MEDIA_ROOT / self.opts["media_folder"]
+        root = MEDIA_ROOT / self.media_folder
         cutoff = datetime.fromtimestamp(now - days * 86400, self.tz).strftime("%Y-%m-%d")
         removed = 0
         for day_dir in root.glob("*/????-??-??"):
@@ -909,15 +1012,18 @@ class Bridge:
             "status": status, "last_error": self.last_error, "version": VERSION,
             "last_ok": datetime.fromtimestamp(self.last_ok, self.tz).isoformat(timespec="seconds")
             if self.last_ok else None,
-            "cameras": len(self.discovered)})
+            "cameras": len(self.discovered),
+            **({"accounts": self.api.summary()} if isinstance(self.api, Accounts) else {})})
 
     # ---- main loop ------------------------------------------------------
     def poll(self) -> None:
         now = time.time()
-        for dev in self.api.devices():
+        devices = self.api.devices()
+        for dev in devices:
             self.device_info[dev.serial] = dev
             self.ensure_discovery(dev.serial)
             self.publish_telemetry(dev)
+        self.note_missing_cameras({dev.serial for dev in devices})
 
         if self.sd_polling():
             self.sd_poll(now)
@@ -939,17 +1045,40 @@ class Bridge:
             self._last_save = now
         self.cleanup_media(now)
 
+    def note_missing_cameras(self, listed: set[str]) -> None:
+        """Show a camera that no account lists any more as offline; its retained telemetry would otherwise say
+        online for good. A few lists in a row have to miss it, and while an account is failing nothing is
+        counted: the camera may be on that one."""
+        for serial in listed:
+            self.missing.pop(serial, None)
+        if getattr(self.api, "problem", None):
+            return
+        for serial in (set(self.tracker.cameras) | set(self.device_info)) - listed:
+            self.missing[serial] = self.missing.get(serial, 0) + 1
+            if self.missing[serial] == GONE_AFTER_POLLS:
+                LOG.info("Camera %s is no longer on any account; showing it as offline", self._device(serial)["name"])
+                self.pub(f"{self.base}/{serial}/telemetry", {
+                    "battery": None, "signal": None, "online": False, "charging": None, "ip": None,
+                    "wifi_channel": None, "location": None, "network": None})
+
     def cloud_visits(self, now: float) -> None:
         """New visits from the cloud's event list (visit_source cloud)."""
         bootstrap = not self.tracker.bootstrapped
         start = self.tracker.window_start(now, float(self.opts["bootstrap_hours"]))
-        events = self.api.events(start, now)
+        quiet: set[str] = set()   # history of an account listed for the first time: no events, like the first start
+        if isinstance(self.api, Accounts):
+            events = self.api.new_events(start, now, float(self.opts["bootstrap_hours"]))
+            quiet = self.api.first_listing
+            events = [e for e in events if e.trace_id not in quiet or not self._have_visit(e)]
+        else:
+            events = self.api.events(start, now)
         new: list[Event] = self.tracker.ingest(events)
         if new:
             LOG.info("%d new event(s)%s", len(new), " (initial history load)" if bootstrap else "")
         # The query window overlaps earlier polls, so recent visits come back with the cloud's
         # newer video length: a clip can grow after the visit is first listed.
         self.tracker.refresh(events)
+        self.note_missing_links(events, now)
         if self.clips:
             for ev in events:
                 self.clips.update(ev.trace_id, ev.video_url, ev.period)
@@ -958,8 +1087,8 @@ class Bridge:
         for ev in new:
             self.ensure_discovery(ev.serial)
             rec = next(r for r in self.tracker.recent(ev.serial, 500) if r["trace_id"] == ev.trace_id)
-            newest[ev.serial] = rec
-            if bootstrap:
+            if bootstrap or ev.trace_id in quiet:
+                newest[ev.serial] = rec
                 self.handle_image(rec, publish=False)
             else:
                 LOG.info("%s: %s%s at %s", ev.camera_name, ev.bird,
@@ -969,8 +1098,8 @@ class Bridge:
                 if self.clips:   # with sd_only the cloud clip stands in until the card's full clip replaces it
                     self.clips.queue(ev.serial, ev.trace_id, rec.get("video_url", ""),  # made at the end of the poll
                                      rec.get("period"), rec["timestamp"])
-        if bootstrap:
-            for serial, rec in newest.items():  # show the newest picture once, no event/motion
+        for serial, rec in newest.items():  # show the newest picture once, no event/motion
+            if self.tracker.last(serial)["trace_id"] == rec["trace_id"]:
                 self.handle_image(rec, publish=True)
         if self.clips:  # cloud clips for recent visits (stand-ins with sd_only)
             for serial in self.tracker.cameras:
@@ -980,6 +1109,22 @@ class Bridge:
                                                rec.get("period"), rec["timestamp"])
                         if url:
                             self.tracker.set_field(serial, rec["trace_id"], "clip_url", url)
+
+    def _have_visit(self, ev: Event) -> bool:
+        """True if the history has this visit under another id: a camera moved to another account may have
+        its earlier visits listed again there."""
+        return any(abs(r["timestamp"] - ev.timestamp) < 2 and r["trace_id"] != ev.trace_id
+                   for r in (self.tracker.cameras.get(ev.serial) or {}).get("history", []))
+
+    def note_missing_links(self, events: list[Event], now: float) -> None:
+        """Log once for each recent visit the cloud still lists without a video link, with the names (never the
+        values) of the fields it did send."""
+        waiting = {e.trace_id: e for e in events if not e.video_url and NO_LINK_AFTER_S <= now - e.timestamp < 3600}
+        for trace_id, ev in waiting.items():
+            if trace_id not in self._no_link:
+                LOG.info("%s: no video link from the cloud %d min after a visit, so no clip (length %s s; fields: %s)",
+                         ev.camera_name, (now - ev.timestamp) // 60, ev.period, ", ".join(ev.raw_keys))
+        self._no_link = set(waiting)
 
     def sd_poll(self, now: float) -> None:
         """New visits read off each camera's SD card (visit_source sd_poll).
@@ -992,7 +1137,7 @@ class Bridge:
         minutes = sd_poll_minutes(self.opts)
         if not self._next_sd_poll and self.tracker.last_sd_poll:
             self._next_sd_poll = self.tracker.last_sd_poll + minutes * 60   # a restart doesn't wake the camera early
-        if now < self._next_sd_poll:
+        if now < self._next_sd_poll or (self.night and self.night.resting(now)):
             return
         self._next_sd_poll = now + minutes * 60
         bootstrap = not self.tracker.last_sd_poll
@@ -1002,7 +1147,7 @@ class Bridge:
                 self.tracker.tracked_since = start
         else:
             start = self.tracker.last_sd_poll - SD_POLL_OVERLAP_S
-        start = max(start, now - 24 * 3600)
+        start = max(start, now - (SD_POLL_LOOKBACK_FIRST_S if bootstrap else SD_POLL_LOOKBACK_S))
         try:
             from sdfetch import poll_sd_recordings
             sd_tuning(getattr(self, "opts", None) or {})
@@ -1010,8 +1155,9 @@ class Bridge:
             LOG.warning("SD polling unavailable (WebRTC deps missing?): %s", err)
             return
         iface = self._lan_ip()
-        all_ok = True
-        for serial in sorted(self.device_info):
+        # With an account down its cameras may be missing here, so the window stays open for them.
+        all_ok = not getattr(self.api, "problem", None)
+        for serial in sorted(s for s in self.device_info if self.missing.get(s, 0) < GONE_AFTER_POLLS):
             known = self._sd_known(serial)
 
             LOG.info("SD poll: reading camera %s's card", self.device_info[serial].name or serial)
@@ -1116,6 +1262,14 @@ class Bridge:
                 self.tracker.set_field(serial, trace_id, "saved_image", rel)
         return frame
 
+    def settle_logins(self) -> None:
+        """Take passwords that have worked out of the add-on's settings (see logins.py)."""
+        try:
+            with self.lock:
+                self.logins.settle()
+        except Exception as err:   # never worth stopping the bridge for; the message could hold a password
+            LOG.error("Unexpected error while saving the passwords: %s", err.__class__.__name__)
+
     def run(self) -> None:
         interval = max(30, int(self.opts["poll_interval"]))
         LOG.info("Vicohome MQTT bridge %s: polling every %ss, base topic %s", VERSION, interval, self.base)
@@ -1139,9 +1293,11 @@ class Bridge:
                     self.poll()
                 self.publish_refetch_hours()  # after the first poll: the retained value has arrived by now
                 failures = 0
-                self.last_error = ""
                 self.last_ok = time.time()
-                self.publish_bridge("ok")
+                problem = getattr(self.api, "problem", None)   # one of several accounts is failing
+                self.last_error = str(problem or "")
+                self.publish_bridge("ok" if not problem else
+                                    "login error" if isinstance(problem, AuthError) else "error")
             except AuthError as err:
                 failures += 1
                 self.last_error = str(err)
@@ -1159,6 +1315,7 @@ class Bridge:
                 LOG.exception("Unexpected error during poll")
                 self.last_error = "internal error (see add-on log)"
                 self.publish_bridge("error")
+            self.settle_logins()
             self.stop.wait(wait)
         LOG.info("Stopping")
         try:
@@ -1193,7 +1350,7 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         datefmt="%Y-%m-%d %H:%M:%S", stream=sys.stdout)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
-    if not opts["email"] or not opts["password"]:
+    if not opts["email"] or not (opts["password"] or os.path.exists(LOGINS_FILE)):
         LOG.error("Set 'email' and 'password' in the add-on configuration")
         sys.exit(1)
     bridge = Bridge(opts)

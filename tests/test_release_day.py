@@ -8,7 +8,7 @@ _spec = importlib.util.spec_from_file_location("release_day", _PATH)
 release_day = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(release_day)
 
-TORONTO = ZoneInfo("America/Toronto")
+NEW_YORK = ZoneInfo("America/New_York")
 
 
 def test_lightweight_tag_counts_on_its_publish_day_not_its_commit_day():
@@ -17,8 +17,8 @@ def test_lightweight_tag_counts_on_its_publish_day_not_its_commit_day():
     releases = [{"tagName": "v9.1.0", "publishedAt": "2030-03-12T15:00:00Z", "isDraft": False}]
     tags = ["v9.1.0 commit "]
     times = release_day.release_times(releases, tags)
-    assert release_day.same_day(times, date(2030, 3, 12), TORONTO) == ["v9.1.0"]
-    assert release_day.same_day(times, date(2030, 3, 10), TORONTO) == []
+    assert release_day.same_day(times, date(2030, 3, 12), NEW_YORK) == ["v9.1.0"]
+    assert release_day.same_day(times, date(2030, 3, 10), NEW_YORK) == []
 
 
 def test_lightweight_tag_without_a_release_is_not_counted():
@@ -28,7 +28,7 @@ def test_lightweight_tag_without_a_release_is_not_counted():
 
 def test_annotated_tag_without_a_release_uses_its_tagger_date():
     times = release_day.release_times([], ["v9.0.8 tag 2030-03-12T09:30:00-04:00"])
-    assert release_day.same_day(times, date(2030, 3, 12), TORONTO) == ["v9.0.8"]
+    assert release_day.same_day(times, date(2030, 3, 12), NEW_YORK) == ["v9.0.8"]
 
 
 def test_drafts_are_ignored():
@@ -37,10 +37,10 @@ def test_drafts_are_ignored():
 
 
 def test_day_is_counted_in_the_release_time_zone():
-    # 02:30 UTC on the 13th is still the 12th in Toronto.
+    # 02:30 UTC on the 13th is still the 12th in New York.
     releases = [{"tagName": "v9.1.0", "publishedAt": "2030-03-13T02:30:00Z", "isDraft": False}]
     times = release_day.release_times(releases, [])
-    assert release_day.same_day(times, date(2030, 3, 12), TORONTO) == ["v9.1.0"]
+    assert release_day.same_day(times, date(2030, 3, 12), NEW_YORK) == ["v9.1.0"]
     assert release_day.same_day(times, date(2030, 3, 13), ZoneInfo("UTC")) == ["v9.1.0"]
 
 
@@ -48,13 +48,13 @@ def test_the_release_being_checked_is_excluded():
     releases = [{"tagName": "v9.1.0", "publishedAt": "2030-03-12T15:00:00Z", "isDraft": False},
                 {"tagName": "v9.1.1", "publishedAt": "2030-03-12T18:00:00Z", "isDraft": False}]
     times = release_day.release_times(releases, [])
-    assert release_day.same_day(times, date(2030, 3, 12), TORONTO, exclude="v9.1.1") == ["v9.1.0"]
+    assert release_day.same_day(times, date(2030, 3, 12), NEW_YORK, exclude="v9.1.1") == ["v9.1.0"]
 
 
 def test_cli_output(tmp_path, capsys):
     (tmp_path / "r.json").write_text('[{"tagName": "v9.1.0", "publishedAt": "2030-03-12T15:00:00Z", "isDraft": false}]')
     (tmp_path / "t.txt").write_text("v9.1.0 commit \n")
-    release_day.main([str(tmp_path / "r.json"), str(tmp_path / "t.txt"), "--tz", "America/Toronto",
+    release_day.main([str(tmp_path / "r.json"), str(tmp_path / "t.txt"), "--tz", "America/New_York",
                       "--now", "2030-03-12T20:00:00Z"])
     assert capsys.readouterr().out.splitlines() == ["today=2030-03-12", "tomorrow=2030-03-13", "same_day=v9.1.0"]
 

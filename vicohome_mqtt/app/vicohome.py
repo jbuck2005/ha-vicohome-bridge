@@ -36,7 +36,7 @@ DEFAULT_TENANT_ID = "vicoo"
 TOKEN_DOMAINS = ("vicohome.io", "vicoo.tech")
 
 # Error codes the API uses when the session is no longer valid.
-AUTH_ERROR_CODES = {-1024, -1025, -1026, -1027}
+AUTH_ERROR_CODES = {-1023, -1024, -1025, -1026, -1027}
 
 
 class VicohomeError(Exception):
@@ -213,6 +213,8 @@ class VicohomeClient:
                                       "Content-Type": "application/json",
                                       "User-Agent": "ha-vicohome-mqtt"})
         self._token = self._load_token()
+        self._password_refused = False
+        self.password_ok = False   # this password has logged in since the start
 
     def _set_country(self, country: str) -> None:
         self.country = "EU" if country.upper() == "EU" else "US"
@@ -341,7 +343,21 @@ class VicohomeClient:
         if a4x_region in ("US", "EU"):
             self._set_country(a4x_region)
         self._token = token
+        self.password_ok = True
         self._save_token()
+
+    def password_works(self) -> bool:
+        """Whether the password is right. With a login from before a restart it hasn't been used yet, so this
+        logs in once; if that fails, the earlier login stays in use. A refused password isn't sent again."""
+        if not self.password_ok and self._token and not self._password_refused:
+            try:
+                self.login()
+            except AuthError as err:
+                self._password_refused = True
+                LOG.warning("The password in the settings was refused; still using the earlier login: %s", err)
+            except (VicohomeError, requests.RequestException) as err:
+                LOG.debug("Could not check the password: %s", err.__class__.__name__)
+        return self.password_ok
 
     def login(self) -> None:
         if self.provider == "birdnee":
@@ -361,6 +377,7 @@ class VicohomeClient:
         if not token:
             raise AuthError("login response had no token")
         self._token = token
+        self.password_ok = True
         self._save_token()
 
     # ---- requests -------------------------------------------------------
@@ -436,8 +453,21 @@ class VicohomeClient:
         items = ((body.get("data") or {}).get("list")) or []
         return [d for d in (parse_device(i) for i in items if isinstance(i, dict)) if d]
 
+    def _fetchable(self, url: str) -> bool:
+        """Media links come from the cloud's answers: only web addresses are fetched, and plain http only when
+        the API itself was pointed at an http address (a test cloud)."""
+        try:
+            parts = urlparse(url)
+        except ValueError:
+            return False
+        allowed = ("https", "http") if self.base.startswith("http://") else ("https",)
+        return parts.scheme.lower() in allowed and bool(parts.hostname)
+
     def fetch_text(self, url: str, max_bytes: int = 1_000_000) -> str | None:
         """Fetch a small text resource such as an HLS playlist (vicohome.io URLs get the token)."""
+        if not self._fetchable(url):
+            LOG.debug("Fetch skipped: not an https address")
+            return None
         try:
             resp = self._session.get(url, timeout=self._timeout, headers=self._auth_headers(url), stream=True)
             if resp.status_code != 200:
@@ -454,6 +484,9 @@ class VicohomeClient:
 
     def download(self, url: str, max_bytes: int = 8_000_000) -> tuple[bytes, str] | None:
         """Fetch an image. Signed cloud URLs need no auth; vicohome.io ones get the token."""
+        if not self._fetchable(url):
+            LOG.warning("Image download skipped: not an https address")
+            return None
         try:
             resp = self._session.get(url, timeout=self._timeout, headers=self._auth_headers(url), stream=True)
             if resp.status_code != 200:

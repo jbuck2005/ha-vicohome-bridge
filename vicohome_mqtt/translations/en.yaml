@@ -9,10 +9,18 @@ configuration:
     description: Email of the Vicohome or Birdnee account to poll. Use a separate account the camera is shared with.
   password:
     name: Account password
-    description: Password of that account. Never logged.
+    description: >-
+      Password of that account. Once it has worked, the bridge keeps it and shows "saved by the bridge" here. To
+      change it, type the new one over it and restart the add-on.
   region:
     name: Region
     description: Cloud region of the account (us or eu).
+  extra_accounts:
+    name: More accounts
+    description: >-
+      Other accounts to poll as well, each with its own email and password, and provider and region if they
+      aren't vicohome and us. Cameras of every account show up side by side. Leave empty for one account.
+      A password that has worked shows as "saved by the bridge": leave that as it is when you add another account.
   api_base_override:
     name: API base URL override
     description: Leave empty. Only for testing against another API server.
@@ -49,6 +57,12 @@ configuration:
       How often the bridge may wake the camera to pull clips from its SD card (cloud_first and sd_only).
       A smaller number wakes the camera more often and can shorten a battery camera's run time; a larger
       number is gentler but makes SD-sourced clips appear later. No effect with cloud_only.
+  sd_night_pause:
+    name: Leave the camera alone at night
+    description: >-
+      On (default): the bridge doesn't wake the camera for its SD card from 30 minutes after sunset to 30 minutes
+      before sunrise, estimated from Home Assistant's time zone. Clips still missing are fetched in the morning.
+      Visits from the cloud keep arriving all night. No effect with cloud_only.
   sd_rx_window_kb:
     name: SD receive window (kB)
     description: >-
@@ -122,4 +136,6 @@ configuration:
     description: Only for an external broker.
   mqtt_password:
     name: MQTT password
-    description: Only for an external broker. Never logged.
+    description: >-
+      Only for an external broker. Never logged. Once it has worked, the bridge keeps it and shows "saved by the
+      bridge" here. To change it, type the new one over it and restart the add-on.

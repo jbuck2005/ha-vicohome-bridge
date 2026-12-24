@@ -8,14 +8,25 @@ visit events, today's visit counts, battery and Wi-Fi. A ground-up Python rewrit
 [KIWIDUDE564/vicohome-bridge-addon](https://github.com/KIWIDUDE564/vicohome-bridge-addon)
 and the API work in [dydx/vico-cli](https://github.com/dydx/vico-cli).
 
-Tested with the Vicohome CG625 bird-feeder camera. Birdnee feeder cameras (such as the CG625-BD2) can sign in
-with `provider: birdnee` since 0.4.4; that login was contributed and hasn't been tested on a real Birdnee
-account by me yet.
+Works with Vicohome and Birdnee accounts, one or several at once: see [Supported services](#supported-services).
 
 - Add-on: [`vicohome_mqtt/`](vicohome_mqtt/) - docs in [`DOCS.md`](vicohome_mqtt/DOCS.md)
 - Example dashboard: [`dashboard/bird_cam.yaml`](dashboard/bird_cam.yaml)
 - Tests: `pytest tests` (unit) and `tests/e2e_fake_cloud.py` (fake cloud + real broker)
 - Brand: [`BRANDING.md`](BRANDING.md), a sibling of un-subscribird
+
+## Supported services
+
+| Service | `provider` | Status | Cameras seen working |
+|---|---|---|---|
+| **Vicohome** | `vicohome` (default) | Tested, in daily use | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini |
+| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); tested by the contributor only | Birdnee Harymor feeder |
+
+Birdnee cameras run on the same camera cloud as Vicohome; only the sign-in goes through Birdnee's own account
+service first. Pick the service your account was created in with the `provider` option, and the cloud region
+with `region` (`us` or `eu`). Other cameras on these two services will probably work but haven't been tried. If
+you run one, a report in an issue is very welcome. What works on each camera is under Tested cameras in
+[`DOCS.md`](vicohome_mqtt/DOCS.md#tested-cameras).
 
 ## Install
 [![Open your Home Assistant instance and show the add add-on repository dialog with this repository pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjbuck2005%2Fha-vicohome-bridge)
@@ -37,7 +48,8 @@ before that, add the repository with `#edge` on the end:
 
 Home Assistant shows it as a second **Vicohome MQTT Bridge** with a version like `0.4.2-dev.2`,
 and offers an update after each merge. It is a separate add-on with its own options and state:
-copy the options over, and stop the other one first (only one bridge per Vicohome account).
+copy the options over, type your passwords again (`saved by the bridge` only works in the add-on that saved it),
+and stop the other one first (only one bridge per account).
 It publishes the same MQTT topics and entities, so dashboards and automations keep working.
 
 This project has no connection with Vicohome or Birdnee. The dashboard assumes a camera named "Bird Cam": replace `bird_cam` with
@@ -56,8 +68,8 @@ What was looked at to get there (November 2026):
 - **No host networking.** This was the step that mattered. SD clips first seemed to need the host network, but
   the failures had other causes: the camera only answers the download address in its own card listing (fixed in
   0.4.3-dev.7), and a "peer left" message, sent when the phone app is signed out as our session joins, was taken
-  as the camera ending the session (fixed in 0.4.3-dev.21). With both fixed, real cameras hand over full clips
-  through the NAT.
+  as the camera ending the session (fixed in 0.4.3-dev.21). With both fixed, full clips come through
+  the NAT, though a run can still stall part-way.
 
 ## Contributing
 

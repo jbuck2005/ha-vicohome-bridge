@@ -467,6 +467,7 @@ APP_INFO = {"appName": "VicoHome", "appType": "Android", "bundle": "com.smartadd
             "channelId": 1000, "tenantId": "vicoo", "version": 406000877, "versionName": "4.6.0"}
 LOCAL_ROOT = "https://127.0.0.1:15000"
 _LOCAL_HOSTS = {"", "127.0.0.1", "localhost", "api-local.safemo.com"}
+MAX_CLIP_BYTES = 256 * 1024 * 1024   # no recording is near this; a card that claims more is not believed
 STATS_EVERY_S = 2        # link statistics while a clip comes off the card
 STALL_NOTE_S = 3         # note once when no data has arrived for this long
 UNACKED_GIVE_UP_S = 20   # the camera took the link but stopped acknowledging our messages
@@ -1008,6 +1009,9 @@ class _Tunnel:
                     self.log.info("sdfetch: %s: the camera didn't answer the request from byte %d", name, start)
                 return None
             dl = self._declared(d)
+            if max(dl, len(d["body"])) > MAX_CLIP_BYTES:
+                self.log.warning("sdfetch: %s: over %d MB; not fetched", name, MAX_CLIP_BYTES >> 20)
+                return None
             if not tries:
                 total = dl
             elif dl == total and start:
@@ -1058,6 +1062,9 @@ class _Tunnel:
                 return None
             code = _http_code(d)
             dl = self._declared(d)
+            if max(dl, start + len(d["body"])) > MAX_CLIP_BYTES:
+                self.log.warning("sdfetch: %s: over %d MB; not fetched", name, MAX_CLIP_BYTES >> 20)
+                return None
             if start and (code >= 400 or (dl == 0 and not d["body"])):
                 # Asked past the end of a file whose size we never learnt.
                 self.log.info("sdfetch: %s: %d kB in %d range request(s)", name, start // 1024, requests)

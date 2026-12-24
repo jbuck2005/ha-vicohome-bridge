@@ -6,7 +6,7 @@ name: Release
 #   Release for `v<version>`, with that version's notes from the changelog. The tag is only created
 #   when the maintainer presses Publish on the draft.
 # - At most one release a day, counted in the time zone of the `RELEASE_TZ` repository variable
-#   (an IANA name such as America/Toronto; UTC when unset). If a release was already made today,
+#   (an IANA name such as America/New_York; UTC when unset). If a release was already made today,
 #   the draft still appears, but its notes start with a warning and the run shows the date it may be
 #   published.
 # - Publishing a release, or pushing a `v*` tag by hand, runs the same daily check and fails if
@@ -44,7 +44,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0  # all tags, for the daily check
 
@@ -126,7 +126,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
       - name: No other release made the same day

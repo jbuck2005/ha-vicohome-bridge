@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "vicohome_mqtt" 
 from tracker import Tracker  # noqa: E402
 from vicohome import normalise_confidence, parse_device, parse_event, parse_timestamp  # noqa: E402
 
-TZ = ZoneInfo("America/Toronto")
+TZ = ZoneInfo("America/New_York")
 
 
 def raw(trace, ts, bird=None, conf=None):
@@ -22,7 +22,7 @@ def raw(trace, ts, bird=None, conf=None):
 
 
 def test_parse_event_fields():
-    ev = parse_event(raw("t1", 1793826067, "Blue Jay", 0.87))
+    ev = parse_event(raw("t1", 1793826000, "Blue Jay", 0.87))
     assert ev.bird == "Blue Jay" and ev.latin == "Latinus"
     assert ev.confidence == 87.0
     assert ev.keyshot_url == "https://key/t1.jpg"
@@ -30,14 +30,14 @@ def test_parse_event_fields():
 
 
 def test_parse_event_unidentified_and_bad():
-    assert parse_event(raw("t1", 1793826067)).bird == "Unidentified"
-    assert not parse_event(raw("t1", 1793826067)).identified
+    assert parse_event(raw("t1", 1793826000)).bird == "Unidentified"
+    assert not parse_event(raw("t1", 1793826000)).identified
     assert parse_event({"traceId": "x"}) is None
 
 
 def test_timestamp_and_confidence_scales():
-    assert parse_timestamp(1793826067000) == 1793826067
-    assert parse_timestamp("1793826067") == 1793826067
+    assert parse_timestamp(1793826000000) == 1793826000
+    assert parse_timestamp("1793826000") == 1793826000
     assert normalise_confidence(87) == 87
     assert normalise_confidence(0.5) == 50
     assert normalise_confidence(None) is None
@@ -150,3 +150,19 @@ def test_old_state_rebuilds_daily_counts(tmp_path):
     path.write_text(json.dumps(data))
     tr2 = Tracker(str(path), TZ)
     assert sum(tr2.daily.values()) == 2 and tr2.tracked_since == 1793826000
+
+
+def test_refresh_takes_a_first_link_even_when_the_length_does_not_change(tmp_path):
+    t = Tracker(str(tmp_path / "s.json"), TZ)
+
+    def ev(url, period):
+        return parse_event({"traceId": "visit001", "serialNumber": "cam", "timestamp": 1_800_000_000,
+                            "videoUrl": url, "period": period})
+    for later in (0, None):
+        t = Tracker(str(tmp_path / f"s{later}.json"), TZ)
+        t.ingest([ev("", 0)])
+        assert t.refresh([ev("", later)]) == 0
+        assert t.refresh([ev("https://v/1", later)]) == 1
+        assert t.last("cam")["video_url"] == "https://v/1"
+        t.dirty = False
+        assert t.refresh([ev("https://v/1-signed-again", later)]) == 0 and not t.dirty   # no rewrite each poll

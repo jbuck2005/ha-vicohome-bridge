@@ -18,7 +18,7 @@ def test_playlist_ready():
 
 
 def test_clip_name_rejects_odd_ids():
-    assert clip_name("0000000017938810222aBcDeFgHiJ") == "0000000017938810222aBcDeFgHiJ.mp4"
+    assert clip_name("0000000018000000002aBcDeFgHiJ") == "0000000018000000002aBcDeFgHiJ.mp4"
     with pytest.raises(ValueError):
         clip_name("../../etc/passwd")
 
@@ -317,3 +317,40 @@ def test_saved_clip_log_names_its_visit(tmp_path, caplog, monkeypatch):
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Saved clip")]
     assert lines[0].endswith("for the visit at 09:04:00")
     assert "visit" not in lines[1]
+
+
+# ---- visit ids and playlist checks ---------------------------------------------------------------------------
+from clips import playlist_safe  # noqa: E402
+
+
+def test_visit_ids_are_matched_whole():
+    for bad in ("../../etc/passwd", "abcd1234\n"):
+        with pytest.raises(ValueError):
+            clip_name(bad)
+
+
+def test_clip_names_are_the_visit_id_as_before(tmp_path):
+    maker = ClipMaker(tmp_path, "/local/vicohome", lambda url: None)
+    assert maker.path_for("aaaaaaa1") == tmp_path / "aaaaaaa1.mp4"
+    assert maker.url_for("aaaaaaa1") == "/local/vicohome/aaaaaaa1.mp4"
+
+
+@pytest.mark.parametrize("text, schemes, ok", [
+    (COMPLETE, ("https",), True),
+    (COMPLETE.replace("https://", "http://"), ("https",), False),
+    (COMPLETE.replace("https://", "http://"), ("https", "http"), True),
+    (COMPLETE.replace("https://x/a.ts?sig=1", "file:///data/options.json"), ("https", "http"), False),
+    (COMPLETE.replace("https://x/a.ts?sig=1", "/data/options.json"), ("https",), False),
+    (COMPLETE.replace("https://x/a.ts?sig=1", "a.ts"), ("https",), False),
+    (COMPLETE.replace("#EXTINF", '#EXT-X-KEY:METHOD=AES-128,URI="file:///data/token.json"\n#EXTINF'), ("https",), False),
+    (COMPLETE.replace("#EXTINF", '#EXT-X-KEY:METHOD=AES-128,URI="https://x/key"\n#EXTINF'), ("https",), True),
+    (COMPLETE.replace("#EXTINF", "#EXT-X-MAP:URI=file:///etc/hostname\n#EXTINF"), ("https",), False),
+])
+def test_playlists_may_only_point_at_web_addresses(text, schemes, ok):
+    assert playlist_safe(text, schemes) == ok
+
+
+def test_an_unsafe_playlist_never_reaches_ffmpeg(tmp_path):
+    maker = ClipMaker(tmp_path, "/local/vicohome", lambda url: None, ffmpeg="/nonexistent/ffmpeg", schemes=("https",))
+    assert maker._remux("aaaaaaa1", COMPLETE.replace("https://x/a.ts?sig=1", "file:///data/options.json")) is False
+    assert [p.name for p in tmp_path.iterdir() if p.suffix == ".mp4"] == []
