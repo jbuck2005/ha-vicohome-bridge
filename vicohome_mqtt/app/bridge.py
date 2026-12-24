@@ -31,10 +31,11 @@ import requests
 from accounts import Accounts
 from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seconds
 from logins import SAVED, Logins, account_key, mqtt_key
+from night import Night
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5-dev.9"
+VERSION = "0.4.5-dev.10"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -73,6 +74,8 @@ SD_POLL_WARN_BELOW = 30
 SD_SETTLE_S = 90
 SD_POLL_OVERLAP_S = 900
 SD_POLL_MAX_FETCH = 30
+# A read looks back a day at most, or, after the first one, far enough to cover the longest interval plus a night.
+SD_POLL_LOOKBACK_FIRST_S, SD_POLL_LOOKBACK_S = 24 * 3600, 36 * 3600
 # Re-fetch clips button: how many hours back the manual re-fetch lists by default, and its ceiling.
 REFETCH_HOURS_DEFAULT, REFETCH_HOURS_MAX = 2, 24
 # HA serves <config>/www at /local/. New-style map "homeassistant_config" mounts it at /homeassistant.
@@ -120,7 +123,7 @@ def load_options() -> dict[str, Any]:
         "save_images": True, "media_folder": "vicohome", "retention_days": 30,
         "motion_seconds": 60, "log_level": "info",
         "save_clips": True, "clips_to_keep": 60, "clips_max": 600, "clip_folder": "vicohome",
-        "clip_source": "cloud_first", "sd_fetch_hours": 1, "sd_rx_window_kb": 1024, "sd_chunk_kb": 0, "sd_nat_candidate": True, "sd_send_audio": True, "sd_delayed_ack": True,
+        "clip_source": "cloud_first", "sd_fetch_hours": 1, "sd_rx_window_kb": 1024, "sd_chunk_kb": 0, "sd_nat_candidate": True, "sd_send_audio": True, "sd_delayed_ack": True, "sd_night_pause": True,
         "visit_source": "cloud", "sd_poll_minutes": SD_POLL_MINUTES_DEFAULT,
         "mqtt_host": "", "mqtt_port": 1883, "mqtt_username": "", "mqtt_password": "",
     }
@@ -323,6 +326,8 @@ class Bridge:
         self._next_repair = time.time() + REPAIR_FIRST_AFTER_S
         self._next_sd_fetch = 0.0   # next time the camera may be woken for SD clips (sd_fetch_hours)
         self._next_sd_poll = 0.0    # next SD-card visit poll (visit_source sd_poll)
+        uses_card = clip_mode(opts) != "cloud_only" and (self.clips or self.sd_polling())
+        self.night = Night(self.tz) if uses_card and opts["sd_night_pause"] else None   # None: no night pause
 
     # ---- MQTT -----------------------------------------------------------
     def _mqtt_client(self) -> mqtt.Client:
@@ -605,7 +610,8 @@ class Bridge:
         (receivedAllSlice false) whose clip is shorter than the cloud's; with sd_only the card is the
         source and every kept visit without a clip is fetched. Each run wakes the battery camera once and
         briefly signs the phone app out (one live session per camera), so wakes are spaced by sd_fetch_hours
-        and capped per cycle. cloud_only never touches the card.
+        and capped per cycle. At night nothing is fetched (sd_night_pause); the visits wait for the first run of
+        the morning. cloud_only never touches the card.
         """
         mode = clip_mode(self.opts)
         if mode == "cloud_only":
@@ -629,7 +635,7 @@ class Bridge:
                 if have is not None and have > (ev.period or 0) + PERIOD_SLACK_S:
                     continue  # our clip is already as long as anything; nothing to gain
             want[serial].append((trace_id, rec["timestamp"]))
-        if not want:
+        if not want or (self.night and self.night.resting(now)):
             return
         # One camera wake per run; space the wakes out per the user's setting to spare the battery.
         interval = max(1, min(SD_FETCH_HOURS_MAX,
@@ -759,7 +765,7 @@ class Bridge:
     def sd_test(self, count: int) -> dict[str, int] | None:
         """Fetch each camera's newest visits from the card now, even if their clips exist.
 
-        A test of the SD link: it ignores clip_source cloud_first, sd_fetch_hours and the retry cap,
+        A test of the SD link: it ignores clip_source cloud_first, sd_fetch_hours, the night pause and the retry cap,
         and leaves the regular backfill window alone. cloud_only still never wakes the camera.
         """
         try:
@@ -1131,7 +1137,7 @@ class Bridge:
         minutes = sd_poll_minutes(self.opts)
         if not self._next_sd_poll and self.tracker.last_sd_poll:
             self._next_sd_poll = self.tracker.last_sd_poll + minutes * 60   # a restart doesn't wake the camera early
-        if now < self._next_sd_poll:
+        if now < self._next_sd_poll or (self.night and self.night.resting(now)):
             return
         self._next_sd_poll = now + minutes * 60
         bootstrap = not self.tracker.last_sd_poll
@@ -1141,7 +1147,7 @@ class Bridge:
                 self.tracker.tracked_since = start
         else:
             start = self.tracker.last_sd_poll - SD_POLL_OVERLAP_S
-        start = max(start, now - 24 * 3600)
+        start = max(start, now - (SD_POLL_LOOKBACK_FIRST_S if bootstrap else SD_POLL_LOOKBACK_S))
         try:
             from sdfetch import poll_sd_recordings
             sd_tuning(getattr(self, "opts", None) or {})

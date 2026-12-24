@@ -19,8 +19,8 @@ Works with Vicohome and Birdnee accounts, one or several at once: see [Supported
 
 | Service | `provider` | Status | Cameras seen working |
 |---|---|---|---|
-| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini (new, a few visits so far) |
-| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); not tested by me yet | Birdnee Harymor feeder (tested by the contributor) |
+| **Vicohome** | `vicohome` (default) | Tested, in daily use | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini |
+| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); tested by the contributor only | Birdnee Harymor feeder |
 
 Birdnee cameras run on the same camera cloud as Vicohome; only the sign-in goes through Birdnee's own account
 service first. Pick the service your account was created in with the `provider` option, and the cloud region
@@ -68,8 +68,8 @@ What was looked at to get there (November 2026):
 - **No host networking.** This was the step that mattered. SD clips first seemed to need the host network, but
   the failures had other causes: the camera only answers the download address in its own card listing (fixed in
   0.4.3-dev.7), and a "peer left" message, sent when the phone app is signed out as our session joins, was taken
-  as the camera ending the session (fixed in 0.4.3-dev.21). With both fixed, my camera hands over full clips
-  through the NAT, though a run can still stall part-way.
+  as the camera ending the session (fixed in 0.4.3-dev.21). With both fixed, full clips come through
+  the NAT, though a run can still stall part-way.
 
 ## Contributing
 

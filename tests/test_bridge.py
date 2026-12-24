@@ -40,6 +40,7 @@ def _fake_bridge(mode, hours, card=True):
     b.api = _Api(card)
     b._lan_ip = lambda: None
     b._next_sd_fetch = 0.0
+    b.night = None
     b.publish_clip_storage = lambda: None
     return b
 

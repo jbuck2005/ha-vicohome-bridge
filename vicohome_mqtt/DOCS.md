@@ -7,8 +7,8 @@ over MQTT (with discovery). It can use several accounts at once. Needs the Mosqu
 
 | Service | `provider` | Status | Cameras seen working |
 |---|---|---|---|
-| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini (new, a few visits so far) |
-| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); not tested by me yet | Birdnee Harymor feeder (tested by the contributor) |
+| **Vicohome** | `vicohome` (default) | Tested, in daily use | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini |
+| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); tested by the contributor only | Birdnee Harymor feeder |
 
 Birdnee cameras run on the same camera cloud as Vicohome; only the sign-in goes through Birdnee's own account
 service first. Pick the service your account was created in with the `provider` option, and the cloud region
@@ -20,14 +20,12 @@ you run one, a report in an issue is very welcome.
 | Camera | Service | Works | Not tested |
 |---|---|---|---|
 | Vicohome CG625 | Vicohome | Visits, snapshots, cloud clips, SD card clips (these can stall part-way), battery and Wi-Fi | |
-| isYoung G19, sold online as G08mini (firmware 1.19.900) | Vicohome | Found automatically; visits, cloud clips, battery, Wi-Fi and status | SD card clips: mine has no card |
-| Birdnee Harymor feeder | Birdnee | Tested by the contributor | By me: everything |
+| isYoung G19, sold online as G08mini (firmware 1.19.900) | Vicohome | Found automatically; visits, cloud clips, battery, Wi-Fi and status | SD card clips |
+| Birdnee Harymor feeder | Birdnee | Reported working by the contributor | Not tested by the maintainer |
 
-The isYoung G19's model is on the sticker on its back. Mine was sold online as a G08mini; others sold under that
-name may be a different model, so check the sticker. Update a G19's firmware before adding it. On firmware
-1.10.5 none of my G19's visits had a clip; on 1.19.900 its first two visits each saved a 10-second one. The
-feeder moved to another account at about the same time, so I can't say for sure that the firmware made the
-difference.
+**isYoung G19:** check the sticker on the back for the model. It is also sold online as G08mini, but not every
+G08mini is necessarily a G19. Update the feeder's firmware to 1.19.900 or later before adding it: with firmware
+1.10.5, visits came through without clips.
 
 ## Setup
 1. Use a **separate account** shared from the main one (the Vicohome and Birdnee apps both let you
@@ -77,6 +75,7 @@ any dashboard or automation that uses the old ids.
 | `save_clips` | true | Turn each visit's clip into an MP4 in `/config/www/<clip_folder>/`, linked as `clip_url` (`/local/...`). |
 | `clip_source` | cloud_first | `cloud_first`: cloud, falling back to the SD card when a cloud clip is incomplete. `sd_only`: from the SD card, with the cloud clip as a stand-in until the card's clip arrives. `cloud_only`: never use the card. |
 | `sd_fetch_hours` | 1 | How often the camera may be woken to pull SD clips (1-24 h). Higher = fewer wakes, longer battery life, later SD clips. No effect with `cloud_only`. |
+| `sd_night_pause` | on | Don't wake the camera for its SD card at night. See Nights. |
 | `sd_rx_window_kb` | 1024 | Troubleshooting (64-4096). How much of an SD clip the camera may send before it waits for the bridge's acknowledgements (default 1024 kB). A smaller value, such as 128, sends the clip in smaller bursts. |
 | `sd_chunk_kb` | 0 | Troubleshooting. 0: each SD clip in one request. 64-4096: ask for the clip in byte ranges of this many kB, one after another, which may get past stalls that hit long transfers part-way. |
 | `sd_nat_candidate` | on | Troubleshooting. Without host networking, offer the camera the LAN address it saw us at last time (learnt automatically and kept in the add-on's `/data`), instead of the add-on network's private address. |
@@ -161,8 +160,8 @@ entities. Clips always come from the card in this mode, whatever `clip_source` s
 - **Late.** A visit shows up at the next read, up to `sd_poll_minutes` after it happened. Its `time` is the real
   visit time. A recording that started in the last 90 seconds waits for the following read.
 - **Battery.** Each read wakes the camera for about half a minute and signs the phone app out of live view while
-  it runs. The floor is 15 minutes and the default 60; the log warns below 30. At 15 minutes that is about 100
-  extra wakes a day.
+  it runs. The floor is 15 minutes and the default 60; the log warns below 30. At 15 minutes that is up to
+  about 100 extra wakes a day. At night the card isn't read (see Nights).
 - **Still uses the cloud** for the account login, the device list, and to open the link (the WebRTC ticket and
   signalling). Only the media goes over your LAN. This is a step towards a local-only bridge, not the end of it.
 - When you switch an existing install to `sd_poll`, recordings that match a visit the cloud already listed are
@@ -205,6 +204,20 @@ higher value is gentler but makes SD-sourced clips appear later. Each wake pulls
 `cloud_first` only wakes the camera when a clip is actually incomplete. The peer-to-peer link goes from the
 add-on to the camera's LAN address, so the Home Assistant host must be on the camera's LAN.
 
+### Nights
+The bridge doesn't wake the camera for its SD card at night, meaning after dark between 8 PM and 6:30 AM. It works
+this out from Home Assistant's time zone and the time of sunset in that zone's main city, so there is nothing to
+set up and your location isn't used. If the time zone is UTC the bridge can't tell when it is night, and fetches
+around the clock.
+
+- Visits from the cloud, with their snapshots and cloud clips, keep arriving all night. Asking the cloud doesn't
+  open a link to the camera.
+- SD card clips that are still missing are fetched in the morning, in the usual runs of at most 6 per camera.
+- With `visit_source: sd_poll`, visits made at night show up after the first read of the morning.
+- The Test SD fetch button and its MQTT command still wake the camera at any hour.
+
+Turn `sd_night_pause` off to use the card around the clock, for example for a camera that watches night animals.
+
 ### Self-sizing clip limit (daily audit)
 The limit applies to each camera on its own; the audit goes by the camera with the most visits that day.
 Just after local midnight the bridge audits the previous day (only days it saw completely):
@@ -230,7 +243,7 @@ An automation can also publish a number of hours to `<base_topic>/clips/refetch`
 ### Testing the SD card link
 `button.<cam>_test_sd_fetch` (under the camera's Diagnostic entities) fetches each camera's 2 newest
 visits from its SD card right away, even if their clips are already saved, and saves them over the old
-ones. It ignores `sd_fetch_hours`, the retry limit and the `cloud_first` rule, and doesn't move the next
+ones. It ignores `sd_fetch_hours`, the night pause, the retry limit and the `cloud_first` rule, and doesn't move the next
 regular backfill. With `clip_source: cloud_only` there's no button and the camera is never woken. Each
 press wakes the camera and briefly signs the phone app out, like any SD fetch. The log shows the link as it
 runs and ends with `SD test: camera ... gave N of M clip(s)`. An automation can publish a number of clips
@@ -252,7 +265,7 @@ path; please open an issue with that line (remove anything private from it first
 
 ## How it differs from KIWIDUDE564's vicohome-bridge-addon
 This add-on was inspired by [KIWIDUDE564/vicohome-bridge-addon](https://github.com/KIWIDUDE564/vicohome-bridge-addon),
-and I'm grateful for it. This is a separate add-on, written from scratch, and shares no code with it. The
+with thanks to its author. This is a separate add-on, written from scratch, and shares no code with it. The
 comparison was checked against the code of its version 2.0.0 in December 2026; it may have changed since.
 
 - **Events:** this add-on publishes only new visits, oldest first, so "last" is always the newest one.
