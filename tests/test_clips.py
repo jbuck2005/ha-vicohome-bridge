@@ -18,7 +18,7 @@ def test_playlist_ready():
 
 
 def test_clip_name_rejects_odd_ids():
-    assert clip_name("0000000017938810222aBcDeFgHiJ") == "0000000017938810222aBcDeFgHiJ.mp4"
+    assert clip_name("0000000018000000002aBcDeFgHiJ") == "0000000018000000002aBcDeFgHiJ.mp4"
     with pytest.raises(ValueError):
         clip_name("../../etc/passwd")
 

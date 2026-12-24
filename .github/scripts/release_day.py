@@ -9,7 +9,7 @@ and is not counted.
 Usage (the inputs are what the workflow collects):
   gh release list --limit 100 --json tagName,publishedAt,isDraft > releases.json
   git for-each-ref 'refs/tags/v*' --format='%(refname:short) %(objecttype) %(taggerdate:iso-strict)' > tags.txt
-  python release_day.py releases.json tags.txt --tz America/Toronto [--exclude v1.2.3] [--now ISO]
+  python release_day.py releases.json tags.txt --tz America/New_York [--exclude v1.2.3] [--now ISO]
 
 Prints `today=`, `tomorrow=` and `same_day=` (space-separated tags) lines, quoted so a shell can
 source them.
