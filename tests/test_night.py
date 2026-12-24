@@ -14,7 +14,7 @@ import bridge  # noqa: E402
 import night  # noqa: E402
 import sdfetch  # noqa: E402
 from test_bridge import _fake_bridge  # noqa: E402
-from test_sdpoll import SERIAL, _fake  # noqa: E402
+from test_sdpoll import _fake  # noqa: E402
 
 CHICAGO = ZoneInfo("America/Chicago")
 
@@ -27,27 +27,20 @@ def is_night(zone, *when):
     return night.Night(ZoneInfo(zone)).at(at(zone, *when))
 
 
-def test_winter_nights_go_by_the_clock():
-    # Dark long before 8 PM and after 6:30 AM, but the last visits of the day still get their clips.
-    assert not is_night("America/Chicago", 2026, 12, 20, 19, 59)
-    assert is_night("America/Chicago", 2026, 12, 20, 20, 0)
-    assert is_night("America/Chicago", 2026, 12, 21, 6, 29)
-    assert not is_night("America/Chicago", 2026, 12, 21, 6, 30)
-
-
-def test_summer_nights_wait_for_dark():
-    # Chicago on 21 June: civil dusk about 9:03 PM, civil dawn about 4:42 AM.
-    assert not is_night("America/Chicago", 2026, 6, 21, 20, 50)
-    assert is_night("America/Chicago", 2026, 6, 21, 21, 20)
-    assert is_night("America/Chicago", 2026, 6, 21, 4, 25)
-    assert not is_night("America/Chicago", 2026, 6, 21, 5, 0)
+def test_nights_from_the_time_zone():
+    # Chicago: sunset 4:23 PM and sunrise 7:15 AM on 20 December, 8:29 PM and 5:16 AM on 21 June.
+    for when, expected in (((2026, 12, 20, 16, 45), False), ((2026, 12, 20, 17, 0), True),
+                           ((2026, 12, 21, 6, 38), True), ((2026, 12, 21, 6, 53), False),
+                           ((2026, 6, 21, 20, 50), False), ((2026, 6, 21, 21, 8), True),
+                           ((2026, 6, 21, 4, 38), True), ((2026, 6, 21, 4, 54), False)):
+        assert is_night("America/Chicago", *when) is expected, when
 
 
 def test_other_places():
-    assert is_night("Australia/Sydney", 2026, 6, 21, 21, 0) and not is_night("Australia/Sydney", 2026, 12, 21, 20, 15)
-    assert not is_night("Europe/Oslo", 2026, 6, 21, 22, 30)      # light until late
-    assert not any(is_night("Arctic/Longyearbyen", 2026, 6, 21, h) for h in range(24))   # midnight sun
+    assert is_night("Australia/Sydney", 2026, 6, 21, 18, 0) and not is_night("Australia/Sydney", 2026, 12, 21, 18, 0)
     assert is_night("US/Central", 2026, 12, 20, 23, 0)           # an old name for the zone
+    for month in (6, 12):   # midnight sun and polar night: nothing to wait for
+        assert not any(is_night("Arctic/Longyearbyen", 2026, month, 21, h) for h in range(24))
 
 
 def test_place_of_a_zone():
@@ -75,7 +68,7 @@ def test_sun_height():
 def test_unknown_places():
     assert not is_night("UTC", 2026, 12, 20, 23, 0)          # nobody's real local time: never pause
     assert not is_night("Etc/UTC", 2026, 12, 20, 23, 0)
-    assert is_night("Etc/GMT+5", 2026, 6, 21, 20, 30)        # local time but no city: the clock alone
+    assert not is_night("Etc/GMT+5", 2026, 12, 20, 23, 0)
 
 
 def test_backfill_waits_for_morning_and_loses_nothing(monkeypatch, caplog):
@@ -85,14 +78,14 @@ def test_backfill_waits_for_morning_and_loses_nothing(monkeypatch, caplog):
     b = _fake_bridge("sd_only", 1)
     b.api.sd_card_present = lambda serial: calls.append("asked about the card") or True
     b.night = night.Night(CHICAGO)
-    recs = [{"serial": "cam", "trace_id": "late", "timestamp": at("America/Chicago", 2026, 12, 20, 19, 40)}]
+    recs = [{"serial": "cam", "trace_id": "late", "timestamp": at("America/Chicago", 2026, 12, 20, 15, 40)}]
     caplog.set_level("INFO")
-    for hour in (20, 23):
+    for hour in (17, 23):
         bridge.Bridge.sd_backfill(b, at("America/Chicago", 2026, 12, 20, hour, 30), recs, {})
     bridge.Bridge.sd_backfill(b, at("America/Chicago", 2026, 12, 21, 3), recs, {})
     assert calls == [] and b._next_sd_fetch == 0.0            # nothing asked, and no window used up
     assert len([r for r in caplog.records if "It is night" in r.message]) == 1
-    bridge.Bridge.sd_backfill(b, at("America/Chicago", 2026, 12, 21, 6, 40), recs, {})
+    bridge.Bridge.sd_backfill(b, at("America/Chicago", 2026, 12, 21, 7, 0), recs, {})
     assert calls == ["asked about the card", ["late"]]
 
 
@@ -103,11 +96,11 @@ def test_sd_poll_waits_for_morning_and_covers_the_whole_night(tmp_path, monkeypa
     b = _fake(tmp_path, {"sd_poll_minutes": 1440})
     b.api = object()
     b.night = night.Night(CHICAGO)
-    b.tracker.last_sd_poll = last = at("America/Chicago", 2026, 12, 19, 21, 0)   # before the update: a night read
-    bridge.Bridge.sd_poll(b, at("America/Chicago", 2026, 12, 20, 21, 30))
+    b.tracker.last_sd_poll = last = at("America/Chicago", 2026, 12, 19, 16, 50)
+    bridge.Bridge.sd_poll(b, at("America/Chicago", 2026, 12, 20, 17, 0))
     assert calls == []
-    bridge.Bridge.sd_poll(b, at("America/Chicago", 2026, 12, 21, 6, 31))
-    assert calls == [last - bridge.SD_POLL_OVERLAP_S]          # 33.5 hours back: no gap
+    bridge.Bridge.sd_poll(b, at("America/Chicago", 2026, 12, 21, 6, 53))
+    assert calls == [last - bridge.SD_POLL_OVERLAP_S]          # 38 hours back: no gap
 
 
 def test_the_test_button_works_at_night(monkeypatch):

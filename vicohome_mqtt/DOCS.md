@@ -205,10 +205,13 @@ higher value is gentler but makes SD-sourced clips appear later. Each wake pulls
 add-on to the camera's LAN address, so the Home Assistant host must be on the camera's LAN.
 
 ### Nights
-The bridge doesn't wake the camera for its SD card at night, meaning after dark between 8 PM and 6:30 AM. It works
-this out from Home Assistant's time zone and the time of sunset in that zone's main city, so there is nothing to
-set up and your location isn't used. If the time zone is UTC the bridge can't tell when it is night, and fetches
-around the clock.
+The bridge doesn't wake the camera for its SD card from 30 minutes after sunset to 30 minutes before sunrise.
+The times are estimated for the main city of Home Assistant's time zone, so the pause follows the seasons and there
+is nothing to set up. Far from that city they can be off by an hour or more. The bridge doesn't use the home's own
+location, because reading it would need access to all of Home Assistant's API.
+
+Where the sun doesn't set or rise for days, there is no pause. If the time zone names no city (UTC, for example),
+the bridge fetches around the clock and says so in the log.
 
 - Visits from the cloud, with their snapshots and cloud clips, keep arriving all night. Asking the cloud doesn't
   open a link to the camera.

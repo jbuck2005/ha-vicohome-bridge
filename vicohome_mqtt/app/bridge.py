@@ -35,7 +35,7 @@ from night import Night
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5-dev.10"
+VERSION = "0.4.5-dev.11"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -75,7 +75,7 @@ SD_SETTLE_S = 90
 SD_POLL_OVERLAP_S = 900
 SD_POLL_MAX_FETCH = 30
 # A read looks back a day at most, or, after the first one, far enough to cover the longest interval plus a night.
-SD_POLL_LOOKBACK_FIRST_S, SD_POLL_LOOKBACK_S = 24 * 3600, 36 * 3600
+SD_POLL_LOOKBACK_FIRST_S, SD_POLL_LOOKBACK_S = 24 * 3600, 48 * 3600
 # Re-fetch clips button: how many hours back the manual re-fetch lists by default, and its ceiling.
 REFETCH_HOURS_DEFAULT, REFETCH_HOURS_MAX = 2, 24
 # HA serves <config>/www at /local/. New-style map "homeassistant_config" mounts it at /homeassistant.
