@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "vicohome_mqtt" 
 from tracker import Tracker  # noqa: E402
 from vicohome import normalise_confidence, parse_device, parse_event, parse_timestamp  # noqa: E402
 
-TZ = ZoneInfo("America/Toronto")
+TZ = ZoneInfo("America/New_York")
 
 
 def raw(trace, ts, bird=None, conf=None):
@@ -22,7 +22,7 @@ def raw(trace, ts, bird=None, conf=None):
 
 
 def test_parse_event_fields():
-    ev = parse_event(raw("t1", 1793826067, "Blue Jay", 0.87))
+    ev = parse_event(raw("t1", 1793826000, "Blue Jay", 0.87))
     assert ev.bird == "Blue Jay" and ev.latin == "Latinus"
     assert ev.confidence == 87.0
     assert ev.keyshot_url == "https://key/t1.jpg"
@@ -30,14 +30,14 @@ def test_parse_event_fields():
 
 
 def test_parse_event_unidentified_and_bad():
-    assert parse_event(raw("t1", 1793826067)).bird == "Unidentified"
-    assert not parse_event(raw("t1", 1793826067)).identified
+    assert parse_event(raw("t1", 1793826000)).bird == "Unidentified"
+    assert not parse_event(raw("t1", 1793826000)).identified
     assert parse_event({"traceId": "x"}) is None
 
 
 def test_timestamp_and_confidence_scales():
-    assert parse_timestamp(1793826067000) == 1793826067
-    assert parse_timestamp("1793826067") == 1793826067
+    assert parse_timestamp(1793826000000) == 1793826000
+    assert parse_timestamp("1793826000") == 1793826000
     assert normalise_confidence(87) == 87
     assert normalise_confidence(0.5) == 50
     assert normalise_confidence(None) is None

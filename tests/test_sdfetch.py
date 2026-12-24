@@ -11,17 +11,17 @@ EST = timezone(timedelta(hours=-5))
 
 
 def test_segment_name_local_start():
-    # 2026-11-12 16:05:50 -05:00 -> the camera's filename form
-    assert segment_name(1794517550, EST) == "2026-11-12T16-05-50-05-00"
+    # 2027-01-15 03:00:00 -05:00 -> the camera's filename form
+    assert segment_name(1800000000, EST) == "2027-01-15T03-00-00-05-00"
 
 
 def test_match_picks_the_covering_segment():
-    seg = [{"name": "a.mp4", "period": 20, "timestamp": 1794517550},
-           {"name": "b.mp4", "period": 20, "timestamp": 1794517000}]
-    # a visit at 16:05:42 is covered by the 16:05:50 segment (starts a few s later, within slack)
-    assert _match(seg, 1794517542)["name"] == "a.mp4"
+    seg = [{"name": "a.mp4", "period": 20, "timestamp": 1800000000},
+           {"name": "b.mp4", "period": 20, "timestamp": 1799999450}]
+    # a visit at 02:59:52 is covered by the 03:00:00 segment (starts a few s later, within slack)
+    assert _match(seg, 1799999992)["name"] == "a.mp4"
     # a visit far from any segment start
-    assert _match(seg, 1794500000) is None
+    assert _match(seg, 1799980000) is None
 
 
 def test_one_recording_goes_to_one_visit():

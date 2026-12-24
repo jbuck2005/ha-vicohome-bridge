@@ -357,5 +357,5 @@ def test_chinese_factory_name_gets_ids_from_the_model():
 
 
 def test_other_names_leave_the_ids_to_home_assistant():
-    for name in ("Bird Cam", "Grandma's Bird Cafe", "Caf\u00e9 d'oiseaux", "\u041a\u043e\u0440\u043c\u0443\u0448\u043a\u0430"):
+    for name in ("Bird Cam", "Robin's Test Feeder", "Caf\u00e9 d'oiseaux", "\u041a\u043e\u0440\u043c\u0443\u0448\u043a\u0430"):
         assert not any("default_entity_id" in body for _, body in _discovery(name)), name

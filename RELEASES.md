@@ -29,6 +29,89 @@ Releasing, step by step:
 
 ---
 
+## 0.4.5 — 2026-12-24
+
+This release lets one bridge look after cameras on **more than one account**, keeps your passwords out of the
+add-on's settings, lets the camera rest at night, and fixes a login problem that could stop all visits until the
+add-on was updated.
+
+**More than one account.** If your feeders are on separate accounts, one add-on can now poll them all. Your
+current login stays as it is, and a new `extra_accounts` list takes the others, each with its own email, password,
+provider and region. Entities, history and clips belong to the camera, so a feeder moved from one listed account
+to another carries on where it left off. An account's visits from the last 24 hours (`bootstrap_hours`) are loaded
+without setting off automations when you first add it. If one account has an outage or a refused login, the others
+are meant to carry on. The setup is in the add-on's documentation under More than one account.
+
+**Passwords out of the settings.** Home Assistant's "Edit in YAML" view shows an add-on's passwords as plain text.
+Once a password has logged in, the bridge now keeps it in its own data folder and the settings show
+`saved by the bridge` instead, for the main account, the extra accounts and `mqtt_password`. There is nothing to
+do: type a password as before, and type a new one over it to change it. A password that is refused stays in the
+settings so you can correct it. This hides the passwords, it doesn't encrypt them: anyone who can read the
+add-on's files or an unencrypted backup can still read them.
+
+**Nights off for the camera.** The bridge no longer wakes the camera for its SD card from 30 minutes after sunset
+to 30 minutes before sunrise, so the pause follows the seasons. The times are estimated for the main city of Home
+Assistant's time zone, so there is nothing to set up, but far from that city they can be off by an hour or more.
+If the time zone names no city, such as UTC, there is no pause. Visits, snapshots and clips from the cloud keep
+arriving all night, and SD card clips still missing are fetched in the morning. With `visit_source: sd_poll`,
+night visits show up in the morning. If your camera watches night animals, turn off `sd_night_pause`.
+
+**Logging in again by itself.** When the cloud expired the bridge's login with one particular code, the bridge
+took it for an outage and kept retrying with the old login. No visits came in, and a restart didn't help. It now
+logs in again and picks up the visits it missed, up to 24 hours back.
+
+**Each camera has its own clip limit.** The limit used to be shared, so a second feeder's visits could delete the
+first one's oldest clips, even when those visits had no clip themselves. `clips_to_keep` and `clips_max` now count
+for each camera, so allow disk space for each one.
+
+**Hardening.** Clips and snapshots from the cloud are only fetched over https, `media_folder` is kept to a single
+folder name, and an SD card recording over 256 MB is refused. Clip names and saved clips are unchanged.
+
+**A second tested camera: the isYoung G19.** Check the sticker on the back for the model. It is also sold online
+as G08mini, but not every G08mini is necessarily a G19. It works on a Vicohome account with firmware 1.19.900: it
+was found automatically, and visits, cloud clips, battery and Wi-Fi come through. With firmware 1.10.5, visits
+came through without clips, so update to 1.19.900 or later before adding it. Other things changed during that test
+too, so the firmware may not be the only reason. SD card clips aren't tested on this model.
+
+**Smaller fixes**
+
+- A visit first listed without a video link gets its clip when the link comes later.
+- A camera that is no longer on any account shows as offline instead of online with an old battery level.
+- The device shows its real model after a restart, not just "Camera".
+- A new camera with a Chinese factory name gets readable entity ids from the model the cloud reports, such as
+  `sensor.vicohome_cg625_bd2_tng19_battery` for an isYoung G19, instead of pinyin ones. Existing entities keep
+  their ids and history; the docs say how to change them.
+- The docs list the supported services, Vicohome and Birdnee.
+
+**What's proven and what isn't**
+
+- **Seen working on a test system, for hours and not days:** logging in again after an expiry and recovering a
+  missed visit, two Vicohome accounts side by side, a camera moved to another account (it kept its entities and
+  history, and its new visits saved clips), and a camera on no account going offline.
+- **Only covered by automated tests:** the late video link fix, the separate clip limits once a camera reaches its
+  limit, and one account failing while another works.
+- **New on a test system:** the bridge moved the passwords of two Vicohome accounts out of the settings, and both
+  logged in again after a restart. Changing a password, a refused one and `mqtt_password` are only covered by
+  automated tests, and restoring a backup hasn't been tried. The hardening changes are new too.
+- **Not run through a real night yet:** the night pause, and how well its estimated sunset and sunrise fit a real
+  home. The pause is meant to spare the camera's battery, but how much it saves isn't measured.
+- **Not tried on real cameras:** SD card clips through an extra account, and a Birdnee account next to a Vicohome
+  one. The Birdnee login still hasn't been tested by the maintainer.
+- **Not fixed: SD card clips.** SD card downloads can still stall or fail. The cloud clip is used instead when there
+  is one.
+
+**Good to know**
+
+- **Going back to 0.4.4 or older:** type your passwords into the settings again, or restore a backup made before
+  the update. The older version can't read the saved ones. You also need to type a password again after changing an
+  account's email or provider (for MQTT, the broker or user), and after a reinstall.
+- Home Assistant serves saved clips without a login. If yours can be reached from the internet, so can the clips.
+  Turn `save_clips` off if you don't want that.
+- While any account is failing, `sensor.<cam>_cloud_status` shows an error for every camera. Its `accounts`
+  attribute says which account it is, by number and never by email.
+
+---
+
 ## 0.4.4 — 2026-12-07
 
 This release brings the bridge's first outside contribution: **Birdnee accounts**. It also makes sure every visit
@@ -57,14 +140,14 @@ handshake that broke when cryptography 51 came out on 2 December.
 
 **What's proven and what isn't**
 
-- **Proven on my camera:** the Vicohome login, all entities, and SD clips pulled through the card link on this
+- **Proven on a real camera:** the Vicohome login, all entities, and SD clips pulled through the card link on this
   build (a 2 of 2 test fetch).
-- **Not yet tested by me: the Birdnee login.** I don't have a Birdnee account, so it has only been checked by
-  its author and by the tests. If you try it, please report how it went in an issue.
+- **Not yet tested by the maintainer: the Birdnee login.** It has only been checked by its author and by the
+  tests. If you try it, please report how it went in an issue.
 - **Not fixed: SD card clips on busy runs.** Card runs with one or two clips come through cleanly, but busy
-  afternoon runs with three to six clips still stall. On 6 December the card delivered 10 of 25 clips (2 of 8
-  runs went clean); lighter days did better (7 of 9 on 5 December, 7 of 7 on 7 December). Every visit still got
-  its cloud clip as a stand-in, so no visit went without one. `sd_chunk_kb` is there to experiment with, but it isn't proven to help yet.
+  afternoon runs with three to six clips still stall. In testing, a busy day got fewer than half the clips asked
+  for from the card, and lighter days got most or all of them. Every visit still got its cloud clip as a stand-in,
+  so no visit went without one. `sd_chunk_kb` is there to experiment with, but it isn't proven to help yet.
 
 ---
 
@@ -75,9 +158,9 @@ security rating, and fixes the problems found in a review of the code.
 
 **No host networking, and SD clips that arrive.** The add-on now runs on Home Assistant's add-on network, opens no
 ports and ships its own AppArmor profile. Pulling clips off the camera's card took a long chase on a real camera.
-The camera only answers the download address it gives in its own card listing, not a path the bridge builds.
-And when our session joins, the camera signs the phone app out and sends a "peer left" message, which the bridge
-took as the camera ending the session. That cut every request short and gave empty card listings. With both
+The camera only answers the download address it gives in its own card listing, not a path the bridge builds. And
+when the bridge's session joins, the camera signs the phone app out and sends a "peer left" message, which the
+bridge took as the camera ending the session. That cut every request short and gave empty card listings. With both
 fixed, real cameras hand over full clips through the add-on network's NAT.
 
 **Sturdier card transfers.** A clip that stalls part-way is asked for again from the byte it stopped at. A

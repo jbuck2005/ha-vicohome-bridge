@@ -1,59 +1,77 @@
 # Changelog
 
-## Unreleased
-- Docs: a Supported services list in the README and the add-on docs: Vicohome (tested by me) and Birdnee
-  (contributed, not tested by me yet), with the `provider` option for each (0.4.5-dev.1).
-- The clip limit now counts each camera on its own (0.4.5-dev.3). It was shared, so on an account with two
-  cameras one camera's visits deleted the other's oldest clips, even visits that had no clip. `clips_to_keep`
-  and `clips_max` are now per camera, and the daily audit goes by the busiest camera.
-- Fix: a visit first listed without a video link could stay without a clip (0.4.5-dev.3). A link that came
-  later was only taken when the video's length changed too. The log now says when a link comes later, and when
-  there is still none after 20 minutes (with the names of the fields the cloud sent, never their values).
-  Not yet proven on a camera.
-- Fix: when the cloud said the login had expired (`LOG_IN_EXPIRED`, code -1023), the bridge took it for an
-  outage and kept retrying with the old token, so no visits came in, also after a restart (0.4.5-dev.3). It now
-  logs in again.
-- New option `extra_accounts`: the bridge can use more than one account at once, each with its own email,
-  password, provider and region (0.4.5-dev.4). One account's outage or refused login doesn't stop the others, and
-  a camera moved from one account to another keeps its entities, history and clips. With one account nothing
-  changes. Not yet proven with two real accounts.
-- Fix: a camera that is no longer on any account kept showing as online with its last battery level. After three
-  polls without it, `online` turns off and battery and Wi-Fi become unknown (0.4.5-dev.5).
-- Fix: after a restart the device showed the model as just "Camera" (0.4.5-dev.5). Discovery is sent again when
-  the cloud's device list brings the model or a new name.
-- Hardening (0.4.5-dev.6). A clip's playlist goes to ffmpeg only when every address in it is https, and image
-  and playlist links from the cloud are fetched over https only. `media_folder` is kept to one folder name,
-  visit ids are matched whole, and an SD recording over 256 MB is refused. Workflow actions are pinned to
-  commits. Clip file names and saved clips are unchanged. Not yet proven on a real camera and Home Assistant.
-- Docs: saved clips are served by Home Assistant without a login; the note now says what that means when Home
-  Assistant can be reached from the internet (0.4.5-dev.6).
-- Passwords no longer stay readable in the add-on's settings (0.4.5-dev.7). Once a password has logged in, the
-  bridge saves it in its own `/data` folder and puts `saved by the bridge` in its place, for the main account,
-  every extra account and `mqtt_password`. There is nothing to do: type a password as before, and type a new one
-  over it to change it. A password that is refused is never moved, and settings that use `secrets.yaml` are left
-  alone. After this update the bridge logs in once more to check each password. Not yet proven on a real Home
-  Assistant.
-- Fix: a new camera that still has its Chinese factory name got entity ids in pinyin, such as
-  `sensor.zhi_neng_she_xiang_ji_battery` (0.4.5-dev.8). It now gets ids from the model the cloud reports, such as
+## 0.4.5
+**New**
+- More than one account at once. List extra accounts under the new `extra_accounts` option, each with its own
+  email, password, provider and region. Your current login stays where it is, and with one account nothing
+  changes.
+  - A camera moved from one listed account to another keeps its entities, history and clips.
+  - If one account fails, the others are meant to carry on, and its visits of up to the last 24 hours are picked
+    up when it is back.
+- Passwords no longer stay readable in the add-on's settings. Home Assistant's "Edit in YAML" view shows them as
+  plain text. Once a password has logged in, the bridge now keeps it in its own data folder and the settings show
+  `saved by the bridge` instead. This covers the main account, extra accounts and `mqtt_password`, with nothing
+  for you to do. To change a password, type the new one over it and restart the add-on.
+  - Type a password again after changing an account's email or provider (for MQTT, the broker or user), after a
+    reinstall, or after going back to 0.4.4 or older without restoring a backup.
+  - The passwords are hidden, not encrypted. Anyone who can read the add-on's files or an unencrypted backup can
+    still read them.
+- Nights off for the camera. The bridge no longer wakes it for its SD card from 30 minutes after sunset to 30
+  minutes before sunrise. The times are estimated for the main city of Home Assistant's time zone, so there is
+  nothing to set up, but far from that city they can be off by an hour or more. If the time zone names no city,
+  such as UTC, there is no pause. Clips still missing are fetched in the morning, and visits from the cloud keep
+  arriving all night. With `visit_source: sd_poll`, night visits show up in the morning. To use the card around
+  the clock as before, turn off the new option `sd_night_pause`.
+
+**Fixed**
+- Expired login: the bridge took the cloud's "login expired" answer for an outage and kept retrying with the old
+  login, so no visits came in, even after a restart. It now logs in again by itself.
+- Clip limit: it was shared by all cameras, so one camera's visits could delete another's clips. `clips_to_keep`
+  and `clips_max` now count for each camera on its own. With several cameras, allow disk space for each.
+- Late video links: a visit first listed without a video link could stay without a clip. The link is now taken
+  whenever it comes, and the log says when it was late or still missing after 20 minutes.
+- A camera that is no longer on any account kept showing as online with its last battery level. After three polls
+  without it, it shows as offline, with battery and Wi-Fi unknown.
+- After a restart, the device showed its model as just "Camera". The model and name are now filled in as soon as
+  the cloud sends them.
+- A new camera that still had its Chinese factory name got entity ids in pinyin, such as
+  `sensor.zhi_neng_she_xiang_ji_battery`. It now gets ids from the model the cloud reports, such as
   `sensor.vicohome_cg625_bd2_tng19_battery` for an isYoung G19. Entities Home Assistant already has keep their ids
-  and history; the add-on docs say how to change them.
-- Docs (0.4.5-dev.9): the isYoung G19 (sold online as G08mini) is listed as a tested camera, with what works and
-  what isn't tested. More than one account shows how to add accounts and how the list looks once the passwords are
-  saved. The comparison names KIWIDUDE564's add-on, links to it and was checked against its version 2.0.0. The
-  option texts say what happens to a password. Nothing in how the bridge works has changed.
-- The bridge no longer wakes the camera for its SD card at night (0.4.5-dev.10), to spare its battery (how much
-  that saves isn't measured). The pause runs from 30 minutes after sunset to 30 minutes before sunrise
-  (0.4.5-dev.11), so it follows the seasons. The times are estimated for the main city of Home Assistant's time
-  zone, so there is nothing to set up, but far from that city they can be off by an hour or more. Clips still
-  missing are fetched in the morning, visits from the cloud keep arriving all night, and the Test SD fetch button
-  still works. With `visit_source: sd_poll`, night visits show up in the morning. To fetch around the clock as
-  before, turn off the new option `sd_night_pause`. Not yet proven over a real night.
+  and history; the add-on's docs say how to change them.
+
+**Hardening**
+- Clips and snapshots from the cloud are only fetched over https.
+- `media_folder` is kept to a single folder name. A name with slashes in it is changed to fit.
+- An SD card recording over 256 MB is refused.
+- Clip file names and saved clips are unchanged.
+
+**Docs**
+- The note on saved clips now says they can also be opened without a login from the internet, if your Home
+  Assistant can be reached from there. Turn `save_clips` off if you don't want that.
+- New tested camera: the isYoung G19 bird feeder (sold online as G08mini; the model is on the sticker on its
+  back), on a Vicohome account. Visits, cloud clips, battery and Wi-Fi work on firmware 1.19.900. On 1.10.5 its
+  visits had no clips, so update its firmware first. SD card clips aren't tested on this model.
+- A Supported services list for Vicohome and Birdnee, and sections on using more than one account and on passwords.
+
+**Proven or not**
+- Seen working on a test system, over hours and not days: logging in again after an expiry, two Vicohome accounts
+  at once, a camera moved between accounts, and a removed camera going offline.
+- Only covered by automated tests so far: late video links, the separate clip limits once they are full, and one
+  account failing while another works.
+- Not run through a real night yet: the night pause, and how well its estimated sunset and sunrise fit a real
+  home. The pause is meant to spare the camera's battery, but how much it saves isn't measured.
+- Not tried on real cameras: SD card clips through an extra account, and Birdnee next to Vicohome. The Birdnee
+  login still hasn't been tested by the maintainer.
+- New on a test system: moving passwords out of the settings worked for two Vicohome accounts, and both logged in
+  again after a restart. Changing a password, a refused one and `mqtt_password` are only covered by automated
+  tests, and restoring a backup hasn't been tried. The hardening changes are new too.
+- Not fixed: SD card downloads can still stall or fail. The cloud clip is used instead when there is one.
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the
   CG625-BD2) sign in through Birdnee's account API and exchange that session for an A4x/Vicohome token before
-  polling devices, visits and clips as usual. Contributed by cbattlegear (#62). Not yet tested on a real
-  Birdnee account by me.
+  polling devices, visits and clips as usual. Contributed by cbattlegear (#62). Not yet tested on a real Birdnee
+  account by the maintainer.
 - Fix: `sd_chunk_kb` got nothing from the camera (0.4.4-dev.9). On the camera, a closed range comes back with
   just the bytes asked for, but the status frame still declares the whole file's length, so dev.8 took every
   answer for a camera that ignores ranges and gave up (0 of 2 in the first test). The first answer now gives the
@@ -96,19 +114,19 @@
   in a row) grows the limit. `sensor.<cam>_clip_storage` shows how many are being kept as `keeping`.
 - aioice is pinned to 0.14.0, the version proven on the camera (0.4.4-dev.4). aioice 0.15 came out the same day
   and changes the internals the SD link patches; a new image build would otherwise have picked it up untested.
-- SD link: delayed acknowledgements (0.4.4-dev.3). In the dev.2 logs the camera kept resending data we had
-  already acknowledged and stopped answering our checks about 4 MB into a session, then left: our packets
+- SD link: delayed acknowledgements (0.4.4-dev.3). In the dev.2 logs the camera kept resending data the bridge had
+  already acknowledged and stopped answering its checks about 4 MB into a session, then left: the bridge's packets
   stopped getting through to it. aiortc acknowledged every packet (about 300 a second); the bridge now
-  acknowledges every second packet or after 200 ms, as the phone app's stack does, and still at once on a gap
-  or duplicate. New option `sd_delayed_ack` (on) to turn it off. Not yet proven on the camera.
-- SD link, without host networking (0.4.4-dev.2). On real hardware the camera stopped sending part-way through
-  a clip with nothing lost and our receive window open, then left the session about 80 s in and refused new
+  acknowledges every second packet or after 200 ms, as the phone app's stack does, and still at once on a gap or
+  duplicate. New option `sd_delayed_ack` (on) to turn it off. Not yet proven on the camera.
+- SD link, without host networking (0.4.4-dev.2). On real hardware the camera stopped sending part-way through a
+  clip with nothing lost and the bridge's receive window open, then left the session about 80 s in and refused new
   ones. The bridge now:
   - re-acknowledges what it has 2 s into a stall (a duplicate SACK, harmless) before asking for the clip
     again, since a retry makes the camera send the whole file from the start;
   - ends the session after 12 s of total silence from the camera instead of waiting out the clip's timeout;
-  - logs how often the camera sent data again (resent chunks mean our acknowledgements weren't reaching it),
-    whether it resumed after the re-acknowledgement, and how far the signalling got when no link comes up
+  - logs how often the camera sent data again (resent chunks mean the bridge's acknowledgements weren't reaching
+    it), whether it resumed after the re-acknowledgement, and how far the signalling got when no link comes up
     (auth, join, offers, answer, candidates: counts only, no ids).
 - Fix: with `clip_source: sd_only`, visits whose clip the card didn't deliver got no clip at all (0.4.4-dev.1).
   One wake carries at most 6 clips and the card link often drops partway through, so on a busy day most visits
@@ -125,22 +143,22 @@
   listing then gave up at once, as in dev.16 to dev.19. The session now ends when the camera closes the
   data channel, ICE fails, or a request stalls. The log names a PEER_OUT's fields (never their values)
   and which of them hold the camera's serial.
-- Fix: another viewer leaving no longer ends the SD session (0.4.3-dev.20). When our session joins, the
-  camera signs the phone app out, and the "peer left" message for the app was taken as the camera
-  leaving. The bridge then stopped waiting for video and gave up every request at once, which gave the
-  empty card listings and instant failures seen in 0.4.3-dev.16 to dev.19. A PEER_OUT now ends the session only
-  when it names the camera, or names no one after the link is up. The log names the message's fields.
+- Fix: another viewer leaving no longer ends the SD session (0.4.3-dev.20). When the bridge's session joins, the
+  camera signs the phone app out, and the "peer left" message for the app was taken as the camera leaving. The
+  bridge then stopped waiting for video and gave up every request at once, which gave the empty card listings and
+  instant failures seen in 0.4.3-dev.16 to dev.19. A PEER_OUT now ends the session only when it names the camera,
+  or names no one after the link is up. The log names the message's fields.
 - Clearer SD log when the card listing is empty (0.4.3-dev.19): it now says whether the camera didn't
   answer the listing or answered with nothing, and when no video frame arrived before the listing, with
   the link statistics for both. The `sd_send_audio` description no longer claims the camera needs the
   audio: with it on, the listing came back empty the same way.
 - The SD link sends its silent audio stream again by default (0.4.3-dev.18): without it, the camera never
   answered the card listing. `sd_send_audio` is now on by default.
-- SD link no longer sends the camera a silent audio stream (0.4.3-dev.17). It still offers two-way audio
-  like the phone app but sends nothing, which cuts our packets to the camera to about a quarter. In every
-  stall so far, the camera first stopped answering our checks while still sending its own, and then
-  stopped acknowledging our data: what we send stops reaching it. New option `sd_send_audio` (off) brings
-  the old behaviour back. The log now says when that happens. A second session no longer waits 35 s for a
+- SD link no longer sends the camera a silent audio stream (0.4.3-dev.17). It still offers two-way audio like the
+  phone app but sends nothing, which cuts the bridge's packets to the camera to about a quarter. In every stall so
+  far, the camera first stopped answering the bridge's checks while still sending its own, and then stopped
+  acknowledging the bridge's data: what the bridge sends stops reaching it. New option `sd_send_audio` (off)
+  brings the old behaviour back. The log now says when that happens. A second session no longer waits 35 s for a
   video frame from a camera that is already awake.
 - One SD recording no longer costs the rest of the batch (0.4.3-dev.16). Some recordings' requests are
   never acknowledged by the camera, and that blocks the whole data channel. The bridge now closes that
@@ -156,27 +174,27 @@
 - SD link statistics now also sort the datagrams each way by kind: STUN, DTLS records (data, handshake,
   alert), RTCP (receiver reports, NACK, PLI) and RTP. In the last NAT run the bridge kept sending about
   50 packets a second after the camera stopped, and this shows what they are.
-- SD link without host networking (0.4.3-dev.13): in all three real tests through Home Assistant's NAT, the
-  camera stopped sending 10-14 s after the link came up, whatever the window and however much had arrived,
-  then went quiet. Our only ICE candidate is the add-on network's private address, which the camera can't
-  reach, so its checks to that address keep failing for about that long. The camera now reports the address
-  it sees us at, the bridge keeps that LAN address in `/data`, and from the next session it offers the camera
-  that address instead. The log says when the link is behind NAT and whether the NAT kept our port. New
-  option `sd_nat_candidate` (on) turns this off.
+- SD link without host networking (0.4.3-dev.13): in all three real tests through Home Assistant's NAT, the camera
+  stopped sending 10-14 s after the link came up, whatever the window and however much had arrived, then went
+  quiet. The bridge's only ICE candidate is the add-on network's private address, which the camera can't reach, so
+  its checks to that address keep failing for about that long. The camera now reports the address it sees the
+  bridge at, the bridge keeps that LAN address in `/data`, and from the next session it offers the camera that
+  address instead. The log says when the link is behind NAT and whether the NAT kept the bridge's port. New option
+  `sd_nat_candidate` (on) turns this off.
 - `sd_rx_window_kb` now shows in the add-on's Configuration tab with its default (1024), instead of being a
   hidden optional setting (0.4.3-dev.12).
-- SD link statistics split the ICE checks each way: how many checks we sent and how many the camera answered
-  (with the time of the last answer), and how many checks the camera sent and we answered. That tells our
-  packets no longer reaching the camera apart from the camera going quiet.
-- Debugging the SD clip stall without host networking (0.4.3-dev.11, still without host networking).
-  In 0.4.3-dev.9 a clip started through Home Assistant's NAT, then stopped after about 1.3 MB, and the camera
-  stopped answering ICE consent checks at about the same moment. While a clip comes off the card, the log now
-  shows link statistics every 2 s and when data stops: datagrams each way and how long since the last one,
-  STUN messages, socket errors, the receive buffer the kernel granted, the kernel's UDP drop counters, and
-  SCTP progress (received TSN, gaps, our acknowledgements). It shows counts only, no addresses or contents. When the link
-  comes up, the log names the ICE candidate types in use.
-- New troubleshooting option `sd_rx_window_kb`. It sets how much the camera may send before it waits for
-  our acknowledgements (aiortc's default is 1 MB). A smaller window, such as 128, sends a clip in smaller
+- SD link statistics split the ICE checks each way: how many checks the bridge sent and how many the camera
+  answered (with the time of the last answer), and how many checks the camera sent and the bridge answered. That
+  tells the bridge's packets no longer reaching the camera apart from the camera going quiet.
+- Debugging the SD clip stall without host networking (0.4.3-dev.11, still without host networking). In
+  0.4.3-dev.9 a clip started through Home Assistant's NAT, then stopped after about 1.3 MB, and the camera stopped
+  answering ICE consent checks at about the same moment. While a clip comes off the card, the log now shows link
+  statistics every 2 s and when data stops: datagrams each way and how long since the last one, STUN messages,
+  socket errors, the receive buffer the kernel granted, the kernel's UDP drop counters, and SCTP progress
+  (received TSN, gaps, the bridge's acknowledgements). It shows counts only, no addresses or contents. When the
+  link comes up, the log names the ICE candidate types in use.
+- New troubleshooting option `sd_rx_window_kb`. It sets how much the camera may send before it waits for the
+  bridge's acknowledgements (aiortc's default is 1 MB). A smaller window, such as 128, sends a clip in smaller
   bursts.
 - CI: after ICE through NAT, the fake camera now streams 8 MB, once on a clean link and once with bursty 2%
   loss, so a link that sets up but stalls during a transfer fails the check.

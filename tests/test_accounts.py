@@ -129,7 +129,7 @@ def make_bridge(tmp_path, api, tracker):
 def test_a_camera_moved_to_a_new_account_keeps_its_history(tmp_path):
     """The visits it had come back under new ids, and those since the move are loaded without firing events."""
     t = Tracker(str(tmp_path / "s.json"), ZoneInfo("UTC"))
-    t.ingest([visit("winnie1", "camA", NOW - 7200), visit("feeder1", "camB", NOW - 7200)])
+    t.ingest([visit("feeder0", "camA", NOW - 7200), visit("feeder1", "camB", NOW - 7200)])
     t.last_poll = NOW - 60
     t.account_polls["k1"] = NOW - 60
     t.set_field("camB", "feeder1", "clip_url", "/local/vicohome/feeder1.mp4")
