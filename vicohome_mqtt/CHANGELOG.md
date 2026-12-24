@@ -33,6 +33,10 @@
   over it to change it. A password that is refused is never moved, and settings that use `secrets.yaml` are left
   alone. After this update the bridge logs in once more to check each password. Not yet proven on a real Home
   Assistant.
+- Fix: a new camera that still has its Chinese factory name got entity ids in pinyin, such as
+  `sensor.zhi_neng_she_xiang_ji_battery` (0.4.5-dev.8). It now gets ids from the model the cloud reports, such as
+  `sensor.vicohome_cg625_bd2_tng19_battery` for an isYoung G19. Entities Home Assistant already has keep their ids
+  and history; the add-on docs say how to change them.
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the

@@ -328,3 +328,33 @@ def test_media_folder_is_one_folder_name():
     assert bridge.folder_name("a/b\\c") == "a_b_c"
     assert bridge.folder_name("..") == "vicohome" and bridge.folder_name("") == "vicohome"
     assert bridge.folder_name(None) == "vicohome"
+
+
+def _discovery(name, model="CG625-BD2-TNG19"):
+    """The discovery configs sent for one camera: (component, body) each."""
+    from vicohome import parse_device
+    b = bridge.Bridge.__new__(bridge.Bridge)
+    b.opts = {**bridge.load_options(), "clip_source": "cloud_first"}
+    b.base, b.prefix, b.status_topic = "vicohome_mqtt", "homeassistant", "vicohome_mqtt/status"
+    b.refetch_topic = b.refetch_hours_topic = b.sd_test_topic = "t"
+    b.clips, b.discovered = object(), {}
+    b.tracker = types.SimpleNamespace(cameras={})
+    b.device_info = {"cam1": parse_device({"serialNumber": "cam1", "deviceName": name, "modelNo": model})}
+    sent = []
+    b.pub = lambda topic, body, retain=True: sent.append((topic.split("/")[1], body))
+    b._publish_discovery("cam1")
+    return sent
+
+
+def test_chinese_factory_name_gets_ids_from_the_model():
+    sent = _discovery("\u667a\u80fd\u6444\u50cf\u673a")
+    ids = [body["default_entity_id"] for _, body in sent]
+    assert "sensor.vicohome_cg625_bd2_tng19_battery" in ids and "sensor.vicohome_cg625_bd2_tng19_wifi_signal" in ids
+    assert len(set(ids)) == len(sent) == 19
+    assert all(i.startswith(f"{component}.vicohome_cg625_bd2_tng19_") for i, (component, _) in zip(ids, sent))
+    assert {body["device"]["name"] for _, body in sent} == {"\u667a\u80fd\u6444\u50cf\u673a"}   # shown as it is
+
+
+def test_other_names_leave_the_ids_to_home_assistant():
+    for name in ("Bird Cam", "Grandma's Bird Cafe", "Caf\u00e9 d'oiseaux", "\u041a\u043e\u0440\u043c\u0443\u0448\u043a\u0430"):
+        assert not any("default_entity_id" in body for _, body in _discovery(name)), name
