@@ -38,6 +38,12 @@ This project has no connection with Vicohome or Birdnee.
 | `sensor.<cam>_battery`, `sensor.<cam>_wifi_signal`, `binary_sensor.<cam>_online`, `binary_sensor.<cam>_charging`, `sensor.<cam>_ip_address` | Camera health |
 | `sensor.<cam>_cloud_status`, `sensor.<cam>_last_cloud_poll` | Bridge health (`ok`, `error`, `login error`) |
 
+`<cam>` is the camera's name when Home Assistant first sees it. A camera with a Chinese name, which some have from
+the factory, gets the model the cloud reports instead: `sensor.vicohome_cg625_bd2_tng19_battery` for an isYoung G19.
+Renaming the camera later changes the names you see, not the entity ids. To change those too, restart Home
+Assistant, open the device there and choose **Recreate entity IDs** from its menu. History moves along, but update
+any dashboard or automation that uses the old ids.
+
 ## Options
 | Option | Default | |
 |---|---|---|

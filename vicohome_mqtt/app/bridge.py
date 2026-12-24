@@ -19,6 +19,7 @@ import signal
 import sys
 import threading
 import time
+import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ from logins import SAVED, Logins, account_key, mqtt_key
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5-dev.7"
+VERSION = "0.4.5-dev.8"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -92,6 +93,16 @@ def jpeg_frame(path: Path, at_s: float = 1.0, ffmpeg: str = "ffmpeg", timeout_s:
 
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "x"
+
+
+def id_prefix(name: str, model: str) -> str | None:
+    """The start of a camera's entity ids when Home Assistant can't make readable ones from its name, else None.
+
+    Some cameras come with a Chinese factory name, which Home Assistant spells out in pinyin. Accented, Cyrillic
+    and other names it can spell out are left to it."""
+    if not any(unicodedata.name(ch, "").startswith("CJK ") for ch in name):
+        return None
+    return f"vicohome_{slug(model)}"
 
 
 def folder_name(text: Any, default: str = "vicohome") -> str:
@@ -376,10 +387,13 @@ class Bridge:
         avail = {"availability_topic": self.status_topic}
         dev = self._device(serial)
         uid = f"vicohome_mqtt_{serial}"
+        ids = id_prefix(dev["name"], dev["model"])
 
         def cfg(component: str, key: str, body: dict[str, Any]) -> None:
             body = {**body, **avail, "unique_id": f"{uid}_{key}", "device": dev}
             body.setdefault("has_entity_name", True)
+            if ids:   # only used for entities Home Assistant doesn't know yet; it keeps the ids it has
+                body["default_entity_id"] = f"{component}.{ids}_{slug(body['name'])}"
             body.setdefault("origin", {"name": "ha-vicohome-mqtt", "sw_version": VERSION})
             self.pub(f"{self.prefix}/{component}/{uid}/{key}/config", body)
 
