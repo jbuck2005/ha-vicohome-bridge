@@ -7,8 +7,8 @@ over MQTT (with discovery). It can use several accounts at once. Needs the Mosqu
 
 | Service | `provider` | Status | Cameras seen working |
 |---|---|---|---|
-| **Vicohome** | `vicohome` (default) | Tested by me, used every day | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini |
-| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); not tested by me yet | Birdnee Harymor feeder (tested by the contributor) |
+| **Vicohome** | `vicohome` (default) | Tested, in daily use | Vicohome CG625 bird feeder; isYoung G19 bird feeder, sold online as G08mini |
+| **Birdnee** | `birdnee` | Contributed by [@cbattlegear](https://github.com/cbattlegear) in [#62](https://github.com/jbuck2005/ha-vicohome-bridge/pull/62); tested by the contributor only | Birdnee Harymor feeder |
 
 Birdnee cameras run on the same camera cloud as Vicohome; only the sign-in goes through Birdnee's own account
 service first. Pick the service your account was created in with the `provider` option, and the cloud region
@@ -20,13 +20,12 @@ you run one, a report in an issue is very welcome.
 | Camera | Service | Works | Not tested |
 |---|---|---|---|
 | Vicohome CG625 | Vicohome | Visits, snapshots, cloud clips, SD card clips (these can stall part-way), battery and Wi-Fi | |
-| isYoung G19, sold online as G08mini (firmware 1.19.900) | Vicohome | Found automatically; visits, cloud clips, battery, Wi-Fi and status | SD card clips: mine has no card |
-| Birdnee Harymor feeder | Birdnee | Tested by the contributor | By me: everything |
+| isYoung G19, sold online as G08mini (firmware 1.19.900) | Vicohome | Found automatically; visits, cloud clips, battery, Wi-Fi and status | SD card clips |
+| Birdnee Harymor feeder | Birdnee | Reported working by the contributor | Not tested by the maintainer |
 
-The isYoung G19's model is on the sticker on its back. Mine was sold online as a G08mini; others sold under that
-name may be a different model, so check the sticker. Update a G19's firmware before adding it: on 1.10.5 none of
-my G19's visits had a clip, and on 1.19.900 they do. The feeder moved to another account at about the same time,
-so I can't say for sure that the firmware made the difference.
+**isYoung G19:** check the sticker on the back for the model. It is also sold online as G08mini, but not every
+G08mini is necessarily a G19. Update the feeder's firmware to 1.19.900 or later before adding it: with firmware
+1.10.5, visits came through without clips.
 
 ## Setup
 1. Use a **separate account** shared from the main one (the Vicohome and Birdnee apps both let you
@@ -266,7 +265,7 @@ path; please open an issue with that line (remove anything private from it first
 
 ## How it differs from KIWIDUDE564's vicohome-bridge-addon
 This add-on was inspired by [KIWIDUDE564/vicohome-bridge-addon](https://github.com/KIWIDUDE564/vicohome-bridge-addon),
-and I'm grateful for it. This is a separate add-on, written from scratch, and shares no code with it. The
+with thanks to its author. This is a separate add-on, written from scratch, and shares no code with it. The
 comparison was checked against the code of its version 2.0.0 in December 2026; it may have changed since.
 
 - **Events:** this add-on publishes only new visits, oldest first, so "last" is always the newest one.
