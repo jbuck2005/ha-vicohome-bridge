@@ -3,7 +3,7 @@
 Thanks for helping! Bug reports, camera reports, docs fixes and code are all welcome. If you're new, look for
 issues labelled [`good first issue`](https://github.com/jbuck2005/ha-vicohome-bridge/labels/good%20first%20issue).
 
-This project has no connection with Vicohome. It's tested on the CG625. Reports from other models are very
+This project has no connection with Vicohome. It's tested on the CG625 and the isYoung G19. Reports from other models are very
 welcome.
 
 ## Before you start
@@ -19,8 +19,8 @@ welcome.
 - **Use made-up data** in tests, docs, issues and pull requests. Never paste real camera serials, clip or
   trace ids, IP addresses, account emails, tokens, or API responses copied from a real account. A clip id
   alone can identify an account.
-- **Redact logs** before you share them. Note that `ha addons info` prints your Vicohome password in plain
-  text, so never paste its output.
+- **Redact logs** before you share them. Note that `ha addons info` prints your account emails, and any password
+  the bridge hasn't saved yet (every password before 0.4.5), in plain text, so never paste its output.
 - **Nothing home-specific** goes in the repo: no IPs, hostnames, paths, names or credentials.
 - Never log the Vicohome password, the API token or MQTT credentials, at any log level.
 

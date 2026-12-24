@@ -34,7 +34,7 @@ from logins import SAVED, Logins, account_key, mqtt_key
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.5-dev.8"
+VERSION = "0.4.5-dev.9"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"

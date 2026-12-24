@@ -41,7 +41,7 @@ body:
     id: logs
     attributes:
       label: Logs (redacted)
-      description: "The lines around the error, from the add-on's Log tab. Never paste the output of `ha addons info`: it shows your password."
+      description: "The lines around the error, from the add-on's Log tab. Never paste the output of `ha addons info`: it shows your account emails and can show your passwords."
       render: text
   - type: checkboxes
     id: privacy

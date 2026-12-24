@@ -20,6 +20,7 @@ configuration:
     description: >-
       Other accounts to poll as well, each with its own email and password, and provider and region if they
       aren't vicohome and us. Cameras of every account show up side by side. Leave empty for one account.
+      A password that has worked shows as "saved by the bridge": leave that as it is when you add another account.
   api_base_override:
     name: API base URL override
     description: Leave empty. Only for testing against another API server.
@@ -129,4 +130,6 @@ configuration:
     description: Only for an external broker.
   mqtt_password:
     name: MQTT password
-    description: Only for an external broker. Never logged.
+    description: >-
+      Only for an external broker. Never logged. Once it has worked, the bridge keeps it and shows "saved by the
+      bridge" here. To change it, type the new one over it and restart the add-on.
