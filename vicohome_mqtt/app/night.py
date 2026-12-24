@@ -1,26 +1,24 @@
 """When the bridge leaves a camera alone for the night.
 
-A feeder camera has little to show after dark, and waking it for its SD card costs battery. It is night when
-the clock is between 8 PM and 6:30 AM and it is also dark, so a long summer evening is never cut short. How dark
-it is comes from the main city of the time zone, out of the time zone tables the bridge already has: no location
-is asked for, looked up or sent anywhere.
+A feeder camera has little to show after dark, and waking it for its SD card costs battery. The pause runs from
+30 minutes after sunset to 30 minutes before sunrise, worked out for the main city of the time zone from the time
+zone tables the bridge already has. Home Assistant knows the home's own sunset, but reading it takes a permission
+that opens all of its API, which is far too much for this. No location is asked for, looked up or sent anywhere.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, time as clock
 from importlib.resources import files
 from math import asin, atan2, cos, degrees, radians, sin
 from zoneinfo import ZoneInfo
 
 LOG = logging.getLogger("vicohome.night")
 
-NIGHT_FROM, NIGHT_TO = clock(20, 0), clock(6, 30)
-DARK_BELOW = -6.0   # degrees: civil dusk and dawn, about half an hour after sunset and before sunrise
-# With one of these the real local time isn't known, so there is no telling when night is.
-NO_PLACE = {"UTC", "UCT", "GMT", "Zulu", "Universal", "Greenwich"}
+MARGIN_S = 30 * 60     # the pause starts this long after sunset and ends this long before sunrise
+DAY_S = 24 * 3600
+HORIZON = -0.833       # the sun's height at sunrise and sunset, in degrees
 
 
 def _degrees(text: str) -> float:
@@ -63,22 +61,25 @@ def sun_height(ts: float, lat: float, lon: float) -> float:
                         + cos(radians(lat)) * cos(declination) * cos(hour_angle)))
 
 
+def zone_night(ts: float, lat: float, lon: float) -> bool:
+    """True from 30 minutes after sunset to 30 minutes before sunrise at a place. Where the sun doesn't rise all
+    day there is no night to wait out."""
+    if any(sun_height(ts + d, lat, lon) >= HORIZON for d in (-MARGIN_S, 0, MARGIN_S)):
+        return False
+    return any(sun_height(ts + d, lat, lon) >= HORIZON for d in range(-DAY_S // 2, DAY_S // 2, 600))
+
+
 class Night:
     def __init__(self, tz: ZoneInfo) -> None:
-        self.tz = tz
-        zone = str(tz.key or "")
-        self.known = zone.removeprefix("Etc/") not in NO_PLACE
-        self.place = zone_place(zone) if self.known else None
+        self.place = zone_place(str(tz.key or ""))
         self._resting = False
-        if not self.known:
-            LOG.info("The time zone is %s, so the bridge can't tell when it is night at the camera; "
-                     "SD card fetches run around the clock", zone)
+        if not self.place:
+            LOG.info("The time zone names no city, so the bridge can't tell when it is night at the camera; SD card "
+                     "fetches run around the clock")
 
     def at(self, ts: float) -> bool:
-        now = datetime.fromtimestamp(ts, self.tz).time()
-        if not self.known or NIGHT_TO <= now < NIGHT_FROM:
-            return False
-        return self.place is None or sun_height(ts, *self.place) < DARK_BELOW
+        """True from 30 minutes after sunset to 30 minutes before sunrise."""
+        return self.place is not None and zone_night(ts, *self.place)
 
     def resting(self, ts: float) -> bool:
         """True while the camera is to be left alone; logged once a night, when something first has to wait."""

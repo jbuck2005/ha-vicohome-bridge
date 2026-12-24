@@ -42,11 +42,12 @@
   saved. The comparison names KIWIDUDE564's add-on, links to it and was checked against its version 2.0.0. The
   option texts say what happens to a password. Nothing in how the bridge works has changed.
 - The bridge no longer wakes the camera for its SD card at night (0.4.5-dev.10), to spare its battery (how much
-  that saves isn't measured). Night is after dark between 8 PM and 6:30 AM, worked out from Home Assistant's time
-  zone, so there is nothing to set up. Clips still missing are fetched in the morning, visits from the cloud keep
-  arriving all night, and the Test SD fetch button still works. With `visit_source: sd_poll`, night visits show
-  up in the morning. To fetch around the clock as before, turn off the new option `sd_night_pause`. Not yet
-  proven over a real night.
+  that saves isn't measured). The pause runs from 30 minutes after sunset to 30 minutes before sunrise
+  (0.4.5-dev.11), so it follows the seasons. The times are estimated for the main city of Home Assistant's time
+  zone, so there is nothing to set up, but far from that city they can be off by an hour or more. Clips still
+  missing are fetched in the morning, visits from the cloud keep arriving all night, and the Test SD fetch button
+  still works. With `visit_source: sd_poll`, night visits show up in the morning. To fetch around the clock as
+  before, turn off the new option `sd_night_pause`. Not yet proven over a real night.
 
 ## 0.4.4
 - New `provider` option: `vicohome` (default) or `birdnee` (0.4.4-dev.10). Birdnee feeder cameras (such as the

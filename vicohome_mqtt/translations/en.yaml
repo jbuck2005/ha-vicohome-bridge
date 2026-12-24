@@ -60,9 +60,9 @@ configuration:
   sd_night_pause:
     name: Leave the camera alone at night
     description: >-
-      On (default): the bridge doesn't wake the camera for its SD card after dark between 8 PM and 6:30 AM. Clips
-      still missing are fetched in the morning. Visits from the cloud keep arriving all night. No effect with
-      cloud_only.
+      On (default): the bridge doesn't wake the camera for its SD card from 30 minutes after sunset to 30 minutes
+      before sunrise, estimated from Home Assistant's time zone. Clips still missing are fetched in the morning.
+      Visits from the cloud keep arriving all night. No effect with cloud_only.
   sd_rx_window_kb:
     name: SD receive window (kB)
     description: >-
