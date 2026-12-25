@@ -5,6 +5,12 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-25: Cloud clip repair for cameras without a card (0.4.6-dev.2)
+
+- What: with `clip_source: sd_only`, a camera without an SD card now gets its short and missing clips repaired from the cloud every hour. Cameras with a card work as before.
+- Status: merged into edge (#80). 207 unit tests and the end-to-end test pass. Not yet tried with a real camera.
+- Next: check that a short clip from a camera without a card gets longer within an hour or two.
+
 ## 2026-12-24: Optional location for the night pause (0.4.6-dev.1)
 
 - What: `latitude` and `longitude` are new optional settings. With them the night pause fits the camera's location. Without them it still uses the time zone's main city.
