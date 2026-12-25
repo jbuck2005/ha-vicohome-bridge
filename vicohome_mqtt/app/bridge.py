@@ -35,7 +35,7 @@ from night import Night
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.6-dev.1"
+VERSION = "0.4.6-dev.2"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -562,6 +562,8 @@ class Bridge:
         have no file at all after the clip limit was raised. The cloud's links are signed and
         expire, so those visits are listed again for fresh ones, and a clip is only made again
         when the cloud's video is longer than the file.
+
+        With clip_source sd_only the card is the source, so this is only for cameras without one.
         """
         if not self.clips or now < self._next_repair:
             return
@@ -571,9 +573,17 @@ class Bridge:
                 and int(r.get("clip_repairs") or 0) < MAX_REPAIRS and not self.clips.busy(r["trace_id"])]
         if not recs:
             return
-        if self.clip_mode() == "sd_only":
-            self.sd_backfill(now, recs, {})   # the card is the source; no cloud re-list or remake
-            return
+        sd_only = self.clip_mode() == "sd_only"
+        if sd_only:
+            no_card = set()
+            if not self.sd_polling():
+                # Asks the cloud, not the camera. No answer (None) counts as a card, or an outage would
+                # have the cloud's clips made again for a camera that has one.
+                no_card = {s for s in {r["serial"] for r in recs} if self.api.sd_card(s) is False}
+            self.sd_backfill(now, [r for r in recs if r["serial"] not in no_card], {})
+            recs = [r for r in recs if r["serial"] in no_card]
+            if not recs:
+                return
         events = self.api.events(min(r["timestamp"] for r in recs) - 60, now)
         self.tracker.refresh(events)
         fresh = {e.trace_id: e for e in events}
@@ -603,7 +613,8 @@ class Bridge:
         if missing or short:
             LOG.info("Clip repair: making %d missing and %d short clip(s) of the last %d h again",
                      missing, short, REPAIR_WINDOW_S // 3600)
-        self.sd_backfill(now, recs, fresh)
+        if not sd_only:
+            self.sd_backfill(now, recs, fresh)
 
     def sd_backfill(self, now: float, recs: list, fresh: dict) -> None:
         """Pull full recordings off the camera's SD card.

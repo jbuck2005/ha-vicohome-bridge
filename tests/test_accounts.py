@@ -42,7 +42,7 @@ class FakeClient:
         self.windows.append(start)
         return [v for v in self.visits if start <= v.timestamp <= end]
 
-    def sd_card_present(self, serial):
+    def sd_card(self, serial):
         self.asked.append(serial)
         return True
 
@@ -68,7 +68,7 @@ def test_each_camera_goes_through_its_own_account():
     assert {e.trace_id for e in api.new_events(NOW - 1800, NOW, 24)} == {"a1", "b1"}
     assert api.sd_card_present("camB") and api.webrtc_ticket("camB") and api.fetch_text("https://v.example/b1")
     assert one.asked == [] and two.asked == ["camB", "camB", "https://v.example/b1"]
-    assert not api.sd_card_present("unknown")
+    assert not api.sd_card_present("unknown") and api.sd_card("unknown") is None
     with pytest.raises(VicohomeError):
         api.webrtc_ticket("unknown")
 
