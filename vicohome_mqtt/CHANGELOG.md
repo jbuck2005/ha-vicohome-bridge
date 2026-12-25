@@ -6,6 +6,9 @@
   location is used only inside the add-on and is never logged, published or sent anywhere. Left empty, nothing
   changes. A location that can't fit the time zone, such as one with a missing minus sign, is ignored and the log
   says so.
+- `clip_source: sd_only` with a camera that has no SD card (0.4.6-dev.2): its missing and short clips of the last
+  two days are now made again from the cloud every hour, as with `cloud_first`. Until now a clip that was still
+  short after 30 minutes stayed short. Cameras with a card work as before, and nothing extra wakes a camera.
 
 ## 0.4.5
 **New**

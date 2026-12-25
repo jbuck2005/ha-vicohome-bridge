@@ -437,16 +437,19 @@ class VicohomeClient:
                 "needWakeupDevice": False}
         return self._post("/device/getWebrtcTicket", body)
 
-    def sd_card_present(self, serial: str) -> bool:
-        """True if the camera reports a microSD card (the cloud's Local tab status)."""
+    def sd_card(self, serial: str) -> bool | None:
+        """Does the camera report a microSD card (the cloud's Local tab status)? None: the cloud didn't say."""
         try:
             body = self._post("/library/showLocalTab", {"serialNumber": serial})
             for dev in ((body.get("data") or {}).get("sdDevices") or []):
                 if dev.get("serialNumber") == serial:
                     return bool(dev.get("hasSdCard"))
         except VicohomeError:
-            pass
+            return None
         return False
+
+    def sd_card_present(self, serial: str) -> bool:
+        return self.sd_card(serial) is True
 
     def devices(self) -> list[Device]:
         body = self._post("/device/listuserdevices", {"language": "en", "countryNo": self.country})

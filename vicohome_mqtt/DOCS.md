@@ -194,8 +194,9 @@ network (the same path the app uses). `clip_source` chooses how it is used:
   has a card, the bridge pulls the full recording from the card and replaces the short clip.
 - **`sd_only`**: every visit's clip is taken from the card. The cloud clip is saved straight away as a stand-in,
   and the card's full recording replaces it after the next SD fetch window. Named birds are fetched first, then
-  the newest visits (at most 6 per wake), so on a busy day some visits keep their cloud clip. If the camera has
-  no card, or the card link fails, the visit keeps its cloud clip.
+  the newest visits (at most 6 per wake), so on a busy day some visits keep their cloud clip. If the card
+  link fails, the visit keeps its cloud clip. A camera without a card gets all its clips from the cloud, and
+  short or missing ones are looked for there again every hour.
 - **`cloud_only`**: the card is never touched.
 
 **Battery note.** Every SD fetch *wakes the camera* (and briefly signs the phone app out — a camera serves one
