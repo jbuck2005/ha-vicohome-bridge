@@ -5,6 +5,19 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-24: Optional location for the night pause (0.4.6-dev.1)
+
+- What: `latitude` and `longitude` are new optional settings. With them the night pause fits the camera's location. Without them it still uses the time zone's main city.
+- Privacy: whole degrees are enough. The location is never logged, published or sent.
+- Status: merged into edge (#79). 201 unit tests and the end-to-end test pass. Not yet tried in a real Home Assistant.
+- Next: try it in a real Home Assistant.
+
+## 2026-12-24: Printed install steps
+
+- What: I made a two-page Word handout for installing the bridge from paper. It has no clickable links, covers the MQTT broker, and uses Home Assistant's current "Apps" names with a note for older versions. Nothing in the repo changed.
+- Status: ready for me to review. I haven't walked through the steps on a fresh install.
+- Next: try the handout on a clean Home Assistant and fix any wording that doesn't match the screen.
+
 ## 2026-12-24: Prepare 0.4.5
 
 - What: I set the plain version, tidied the changelog into New / Fixed / Hardening / Proven or not, and wrote the RELEASES.md story. Headline is several accounts at once (`extra_accounts`), plus the expired login fix, a clip limit per camera, late video links, removed cameras going offline, the dev.6 hardening, and passwords moved out of the settings (dev.7). Also readable entity ids for Chinese factory names (dev.8). Also no SD card runs from 30 minutes after sunset to 30 minutes before sunrise (dev.10, dev.11), not run through a real night yet. Same code as 0.4.5-dev.11.
