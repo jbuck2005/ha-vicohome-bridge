@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- New optional settings `latitude` and `longitude` (0.4.6-dev.1): with them, the night pause goes by sunset and
+  sunrise at the camera's location instead of the time zone's main city. Whole degrees are close enough. The
+  location is used only inside the add-on and is never logged, published or sent anywhere. Left empty, nothing
+  changes. A location that can't fit the time zone, such as one with a missing minus sign, is ignored and the log
+  says so.
+
 ## 0.4.5
 **New**
 - More than one account at once. List extra accounts under the new `extra_accounts` option, each with its own

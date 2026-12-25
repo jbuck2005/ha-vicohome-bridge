@@ -1,17 +1,21 @@
 """When the bridge leaves a camera alone for the night.
 
 A feeder camera has little to show after dark, and waking it for its SD card costs battery. The pause runs from
-30 minutes after sunset to 30 minutes before sunrise, worked out for the main city of the time zone from the time
-zone tables the bridge already has. Home Assistant knows the home's own sunset, but reading it takes a permission
-that opens all of its API, which is far too much for this. No location is asked for, looked up or sent anywhere.
+30 minutes after sunset to 30 minutes before sunrise, worked out here for the location in the settings or, without
+one, for the main city of the time zone, from the time zone tables the bridge already has. Home Assistant knows the
+home's own sunset, but reading it takes a permission that opens all of its API, which is far too much for this. The
+location is never logged, published or sent anywhere.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import time
+from datetime import datetime
 from importlib.resources import files
 from math import asin, atan2, cos, degrees, radians, sin
+from typing import Any
 from zoneinfo import ZoneInfo
 
 LOG = logging.getLogger("vicohome.night")
@@ -19,6 +23,7 @@ LOG = logging.getLogger("vicohome.night")
 MARGIN_S = 30 * 60     # the pause starts this long after sunset and ends this long before sunrise
 DAY_S = 24 * 3600
 HORIZON = -0.833       # the sun's height at sunrise and sunset, in degrees
+MAX_CLOCK_OFF_H = 4    # clocks differ from the sun by up to about 3 hours (western China); more is a wrong longitude
 
 
 def _degrees(text: str) -> float:
@@ -69,13 +74,46 @@ def zone_night(ts: float, lat: float, lon: float) -> bool:
     return any(sun_height(ts + d, lat, lon) >= HORIZON for d in range(-DAY_S // 2, DAY_S // 2, 600))
 
 
+def location(latitude: Any, longitude: Any, tz: ZoneInfo, city: tuple[float, float] | None,
+             now: float) -> tuple[float, float] | None:
+    """The location from the settings, or None if it is empty or can't be right. The usual slip is a missing minus
+    sign, which would put the night in the middle of the day or summer in winter. The log never says the values."""
+    if latitude in (None, "") and longitude in (None, ""):
+        return None
+    try:
+        lat, lon = float(latitude), float(longitude)
+    except (TypeError, ValueError):
+        LOG.warning("The night pause needs both latitude and longitude; ignoring the one that is set")
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        LOG.warning("The latitude or longitude is out of range; ignoring the location")
+        return None
+    if city:   # without a city the clock says nothing about the place
+        clock = datetime.fromtimestamp(now, tz).utcoffset().total_seconds() / 3600
+        if abs((clock - lon / 15 + 12) % 24 - 12) > MAX_CLOCK_OFF_H:
+            LOG.warning("The longitude doesn't fit the time zone; ignoring the location. West of Greenwich, such as "
+                        "in the Americas, it needs a minus sign")
+            return None
+        if lat * city[0] < 0 and min(abs(lat), abs(city[0])) > 15:
+            LOG.warning("The latitude doesn't fit the time zone; ignoring the location. South of the equator it needs "
+                        "a minus sign, north of it none")
+            return None
+    return lat, lon
+
+
 class Night:
-    def __init__(self, tz: ZoneInfo) -> None:
-        self.place = zone_place(str(tz.key or ""))
+    def __init__(self, tz: ZoneInfo, latitude: Any = None, longitude: Any = None) -> None:
+        city = zone_place(str(tz.key or ""))
+        own = location(latitude, longitude, tz, city, time.time())
+        self.place = own or city
         self._resting = False
-        if not self.place:
-            LOG.info("The time zone names no city, so the bridge can't tell when it is night at the camera; SD card "
-                     "fetches run around the clock")
+        if own:
+            LOG.info("The night pause goes by sunset and sunrise at the location in the settings")
+        elif city:
+            LOG.info("The night pause goes by sunset and sunrise in the time zone's main city")
+        else:
+            LOG.info("The time zone names no city and no location is set, so the bridge can't tell when it is night at "
+                     "the camera; SD card fetches run around the clock")
 
     def at(self, ts: float) -> bool:
         """True from 30 minutes after sunset to 30 minutes before sunrise."""
