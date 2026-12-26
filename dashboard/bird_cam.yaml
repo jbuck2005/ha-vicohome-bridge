@@ -39,7 +39,7 @@ views:
               {% if a.get('confidence') %}**{{ a.get('confidence') | round(0) | int }}%** confident · {% endif -%}
               {% if a.get('time') %}{{ relative_time(as_datetime(a.get('time'))) }} ago ({{ as_datetime(a.get('time')) | as_local | as_timestamp | timestamp_custom('%a %H:%M') }}){% endif %}
               {%- if a.get('period') %} · {{ a.get('period') | round(0) | int }} s clip{% endif %}
-              {%- if a.get('clip_url') %} · <a href="{{ a.get('clip_url') }}" target="_blank">▶ play clip</a>{% elif a.get('video_url') %} · <small>clip still processing</small>{% endif %}
+              {%- if a.get('clip_url') %} · <a href="{{ a.get('clip_url') }}" target="_blank">▶ play clip</a>{% elif a.get('has_video') or a.get('video_url') %} · <small>clip still processing</small>{% endif %}
               {% endif %}
           - type: tile
             entity: sensor.bird_cam_visits_today

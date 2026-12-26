@@ -99,8 +99,9 @@ def test_sd_test_refetches_the_newest_clips_whatever_the_gates(monkeypatch, tmp_
     calls = []
     monkeypatch.setattr(sdfetch, "fetch_sd_clips",
                         lambda api, serial, visits, **kw: (calls.append((serial, [t for t, _ in visits])), {})[1])
-    recs = [{"serial": "camA", "trace_id": f"a{i}", "timestamp": 100 - i} for i in range(4)]
-    recs.append({"serial": "camB", "trace_id": "b0", "timestamp": 50, "sd_tries": 9, "clip_seconds": 30})
+    recs = [{"serial": "camA", "trace_id": f"camA-{i}", "timestamp": 100 - i} for i in range(4)]
+    recs.append({"serial": "camB", "trace_id": "camB-0", "timestamp": 50, "sd_tries": 9, "clip_seconds": 30})
+    recs.append({"serial": "camB", "trace_id": "../odd id", "timestamp": 99})   # can't name a file: left out
     b = _fake_bridge("cloud_first", 24)
     b._next_sd_fetch = 1e12                       # the regular window is far off: the test ignores it
     b.lock = threading.Lock()
@@ -108,7 +109,7 @@ def test_sd_test_refetches_the_newest_clips_whatever_the_gates(monkeypatch, tmp_
     b.tracker = types.SimpleNamespace(set_field=lambda *a: None,
                                       newest=lambda n: sorted(recs, key=lambda r: -r["timestamp"])[:n])
     out = bridge.Bridge.sd_test(b, 2)
-    assert calls == [("camA", ["a0", "a1"]), ("camB", ["b0"])]   # newest per camera, tries and clips ignored
+    assert calls == [("camA", ["camA-0", "camA-1"]), ("camB", ["camB-0"])]   # newest per camera, tries and clips ignored
     assert out == {"cameras": 2, "asked": 3, "saved": 0}
     assert b._next_sd_fetch == 1e12 and b.sd_testing is False
 
@@ -427,3 +428,36 @@ def test_the_cloud_not_answering_is_told_apart_from_no_card():
         return c.sd_card("cam"), c.sd_card_present("cam")
     assert [ask(a) for a in ("yes", "no", "not listed", "down")] == [(True, True), (False, False), (False, False),
                                                                      (None, False)]
+
+
+def test_the_last_visit_is_published_without_the_clouds_links():
+    sent = {}
+    rec = {"serial": "cam", "trace_id": "visit001", "bird": "Robin", "time": "2026-01-01T10:00:00+00:00",
+           "image_url": "https://img.example/i?sig=1", "keyshot_url": "https://img.example/k?sig=1",
+           "video_url": "https://v.example/x.m3u8?sig=1", "clip_url": "/local/vicohome/visit001.mp4"}
+    b = types.SimpleNamespace(base="vicohome_mqtt", pub=lambda topic, payload, retain=True: sent.update({topic: payload}),
+                              tracker=types.SimpleNamespace(last=lambda s: rec, recent=lambda s, n: [rec],
+                                                            today=lambda s, now: {"count": 1}))
+    bridge.Bridge.publish_camera_state(b, "cam", 0.0)
+    last = sent["vicohome_mqtt/cam/last"]
+    assert not [k for k in last if k.endswith("_url") and k != "clip_url"] and "sig=" not in str(sent)
+    assert last["has_video"] is True and last["clip_url"] == "/local/vicohome/visit001.mp4"
+    assert rec["video_url"]   # the state keeps the link; only the published copy leaves it out
+
+
+def test_telemetry_says_nothing_about_the_wifi_network():
+    sent = {}
+    dev = bridge.Device(serial="cam", name="Feeder", model="CG625", ip="192.0.2.7", battery=80, signal=-50,
+                        charging=False, wifi_channel=6, location="Garden", network="HomeWifi", mac="")
+    b = types.SimpleNamespace(base="vicohome_mqtt", pub=lambda topic, payload, retain=True: sent.update({topic: payload}))
+    bridge.Bridge.publish_telemetry(b, dev)
+    assert set(sent["vicohome_mqtt/cam/telemetry"]) == {"battery", "signal", "online", "charging", "ip"}
+
+
+def test_ffmpeg_runs_without_the_supervisor_token(monkeypatch, tmp_path):
+    import subprocess
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "secret-token")
+    seen = {}
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (seen.update(kw), types.SimpleNamespace(returncode=1, stdout=b""))[1])
+    assert bridge.jpeg_frame(tmp_path / "x.mp4") is None
+    assert "SUPERVISOR_TOKEN" not in seen["env"] and seen["env"]["PATH"]

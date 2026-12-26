@@ -148,7 +148,7 @@ def test_the_test_button_works_at_night(monkeypatch):
     b = _fake_bridge("sd_only", 1)
     b.lock, b.sd_testing = threading.Lock(), True
     b.night = types.SimpleNamespace(resting=lambda now: True, at=lambda now: True)
-    b.tracker.newest = lambda n: [{"serial": "cam", "trace_id": "v1", "timestamp": 0}]
+    b.tracker.newest = lambda n: [{"serial": "cam", "trace_id": "visit1", "timestamp": 0}]
     bridge.Bridge.sd_test(b, 1)
     assert calls == ["cam"]
 

@@ -271,7 +271,9 @@ after the log has rolled over.
 ## Security (AppArmor)
 The add-on runs under its own AppArmor profile (`apparmor.txt`). It may run Python, ffmpeg and ffprobe,
 write only to `/data`, `/tmp`, `/media` and `<config>/www`, and open IP sockets for MQTT, the cloud and
-the camera. It can't read the rest of your Home Assistant config. It runs on Home Assistant's add-on
+the camera. It can't read the rest of your Home Assistant config. ffmpeg and ffprobe, which read the video
+from the cloud and the camera, run under a narrower profile inside it: the network, `/tmp` and the clip folder
+only, so not the saved passwords in `/data`. It runs on Home Assistant's add-on
 network, not the host network, and opens no ports. If something is blocked, the host log
 (Settings > System > Logs, then **Host**) shows an `apparmor="DENIED"` line naming `vicohome_mqtt` and the
 path; please open an issue with that line (remove anything private from it first).

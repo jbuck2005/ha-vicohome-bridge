@@ -29,13 +29,13 @@ import paho.mqtt.client as mqtt
 import requests
 
 from accounts import Accounts
-from clips import PERIOD_SLACK_S, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seconds
+from clips import PERIOD_SLACK_S, TRACE_RE, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seconds, tool_env
 from logins import SAVED, Logins, account_key, mqtt_key
 from night import Night
 from tracker import Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.4.6-dev.2"
+VERSION = "0.4.6-dev.3"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -45,6 +45,7 @@ EXTRA_TOKEN_FILE = "/data/token-{}.json"   # one for each of extra_accounts
 LOGINS_FILE = "/data/logins.json"          # the passwords, once they are out of the settings
 MEDIA_ROOT = Path("/media")
 RECENT_IN_ATTRIBUTES = 10
+CLOUD_LINKS = ("image_url", "keyshot_url", "video_url")   # kept in the state file, never published
 # Clip repair: how often the kept visits of the last REPAIR_WINDOW_S are checked against the cloud,
 # how soon after a start, and how many times one clip is made again before it is left alone.
 REPAIR_EVERY_S = 3600
@@ -88,7 +89,7 @@ def jpeg_frame(path: Path, at_s: float = 1.0, ffmpeg: str = "ffmpeg", timeout_s:
     try:
         out = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", f"{at_s:.2f}",
                               "-i", str(path), "-frames:v", "1", "-q:v", "3", "-f", "image2", "-c:v", "mjpeg",
-                              "pipe:1"], capture_output=True, timeout=timeout_s, check=False)
+                              "pipe:1"], capture_output=True, timeout=timeout_s, check=False, env=tool_env())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout if out.returncode == 0 and out.stdout.startswith(b"\xff\xd8") else None
@@ -522,7 +523,8 @@ class Bridge:
         """The visits whose clips are kept, newest first. Each camera has the limit to itself, so one
         camera's visits (with or without a clip) never push out another's clips."""
         recs = [r for serial in self.tracker.cameras
-                for r in self.tracker.recent(serial, self.clip_keep(serial, now))]
+                for r in self.tracker.recent(serial, self.clip_keep(serial, now))
+                if TRACE_RE.fullmatch(str(r["trace_id"]))]   # an id that can't name a file never has a clip
         return sorted(recs, key=lambda r: r["timestamp"], reverse=True)
 
     def handle_clips(self) -> None:
@@ -795,6 +797,8 @@ class Bridge:
                 from collections import defaultdict
                 want = defaultdict(list)
                 for rec in self.tracker.newest(10 ** 6):
+                    if not TRACE_RE.fullmatch(str(rec["trace_id"])):
+                        continue
                     if len(want[rec["serial"]]) < count and not self.clips.busy(rec["trace_id"]):
                         want[rec["serial"]].append((rec["trace_id"], rec["timestamp"]))
                 result = {"cameras": 0, "asked": 0, "saved": 0}
@@ -998,13 +1002,16 @@ class Bridge:
     def publish_telemetry(self, dev: Device) -> None:
         self.pub(f"{self.base}/{dev.serial}/telemetry", {
             "battery": dev.battery, "signal": dev.signal, "online": bool(dev.ip),
-            "charging": dev.charging, "ip": dev.ip, "wifi_channel": dev.wifi_channel,
-            "location": dev.location, "network": dev.network})
+            "charging": dev.charging, "ip": dev.ip})
 
     def publish_camera_state(self, serial: str, now: float) -> None:
         last = self.tracker.last(serial)
         if last:
-            self.pub(f"{self.base}/{serial}/last", last)
+            # The cloud's links open the picture and the video without a login until they expire, and this
+            # message is kept by the broker and in Home Assistant's history: say only whether a video exists.
+            shown = {k: v for k, v in last.items() if k not in CLOUD_LINKS}
+            shown["has_video"] = bool(last.get("video_url"))
+            self.pub(f"{self.base}/{serial}/last", shown)
         today = self.tracker.today(serial, now)
         # Keep attributes small (HA's recorder skips attributes over 16 kB): no cloud URLs here.
         today["recent"] = [
@@ -1071,8 +1078,7 @@ class Bridge:
             if self.missing[serial] == GONE_AFTER_POLLS:
                 LOG.info("Camera %s is no longer on any account; showing it as offline", self._device(serial)["name"])
                 self.pub(f"{self.base}/{serial}/telemetry", {
-                    "battery": None, "signal": None, "online": False, "charging": None, "ip": None,
-                    "wifi_channel": None, "location": None, "network": None})
+                    "battery": None, "signal": None, "online": False, "charging": None, "ip": None})
 
     def cloud_visits(self, now: float) -> None:
         """New visits from the cloud's event list (visit_source cloud)."""

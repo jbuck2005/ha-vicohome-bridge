@@ -9,6 +9,21 @@
 - `clip_source: sd_only` with a camera that has no SD card (0.4.6-dev.2): its missing and short clips of the last
   two days are now made again from the cloud every hour, as with `cloud_first`. Until now a clip that was still
   short after 30 minutes stayed short. Cameras with a card work as before, and nothing extra wakes a camera.
+- Hardening from a code review (0.4.6-dev.3). Nothing to set, and visits, clips and snapshots work as before.
+  - The `last` message of a camera, and so the attributes of its Last bird sensor, no longer carries the cloud's
+    own links to the picture and the video (`image_url`, `keyshot_url`, `video_url`). Those links open without a
+    login until they expire, and the broker and Home Assistant's history kept them. A new `has_video` attribute
+    says whether the cloud has a video. `clip_url`, the saved clip, is unchanged. **If a template of yours reads
+    `video_url` from that sensor, use `has_video` or `clip_url` instead.** The example dashboard is updated.
+  - Telemetry no longer carries the Wi-Fi network's name, the location name or the Wi-Fi channel. No entity
+    used them.
+  - A link from the cloud that redirects is followed at most three times, and only to another `https` address.
+  - ffmpeg and ffprobe now run under a narrower AppArmor profile of their own, without the add-on's data folder
+    (the login token and saved passwords) or the media folder, and without the Supervisor token in their
+    environment. Not yet tried on a real Home Assistant: if clips or SD snapshots stop appearing after this
+    update, the host log shows an `apparmor="DENIED"` line.
+  - A camera whose serial has anything other than letters, digits, `_` or `-` is left out, since the serial
+    names its MQTT topics. A visit whose id can't name a file is still shown, without a clip.
 
 ## 0.4.5
 **New**
