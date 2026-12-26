@@ -280,3 +280,65 @@ def test_a_test_cloud_on_http_may_serve_http_media(tmp_path):
     client = VicohomeClient("user@example.com", "not-a-real-password", api_base="http://127.0.0.1:8765",
                             token_file=str(tmp_path / "token.json"))
     assert client._fetchable("http://127.0.0.1:8765/img/x") and not client._fetchable("file:///etc/hostname")
+
+
+def _redirecting_server(hops):
+    """A local server: /a redirects along `hops`, /ok answers. Returns (server, paths asked for)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Authorization")))
+            if self.path in hops:
+                self.send_response(302)
+                self.send_header("Location", hops[self.path])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b"#EXTM3U"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, asked
+
+
+def test_a_redirect_is_followed_only_to_an_address_that_passes_the_check(tmp_path):
+    server, asked = _redirecting_server({"/a": "/ok", "/file": "file:///etc/passwd", "/ftp": "ftp://192.0.2.1/x",
+                                         "/loop": "/loop"})
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        client = VicohomeClient("a@example.com", "pw", api_base=base, token_file=str(tmp_path / "t.json"))
+        assert client.fetch_text(f"{base}/a") == "#EXTM3U"      # a redirect within what is allowed still works
+        assert client.fetch_text(f"{base}/file") is None and client.download(f"{base}/ftp") is None
+        assert client.fetch_text(f"{base}/loop") is None
+        assert [p for p, _ in asked].count("/loop") == 4         # the first request and three redirects, no more
+    finally:
+        server.shutdown()
+
+
+def test_a_redirect_from_https_to_plain_http_is_refused(tmp_path, monkeypatch):
+    client = make_client(tmp_path, [])
+    hop = FakeResponse("", status=302)
+    hop.headers = {"Location": "http://192.0.2.10/admin"}
+    hop.close = lambda: None
+    got = []
+    monkeypatch.setattr(client._session, "get", lambda url, **kw: (got.append((url, kw)), hop)[1], raising=False)
+    assert client.download("https://media.example/i.jpg") is None
+    assert len(got) == 1 and got[0][1]["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("serial", ["cam/../x", "cam#", "+", "cam 1", "", "x" * 65])
+def test_a_serial_that_cannot_be_an_mqtt_topic_is_left_out(serial):
+    from vicohome import parse_device, parse_event
+    assert parse_device({"serialNumber": serial}) is None
+    assert parse_event({"traceId": "visit001", "serialNumber": serial, "timestamp": 1_700_000_000}) is None
+    assert parse_device({"serialNumber": "AB12cd_34-x"}).serial == "AB12cd_34-x"
