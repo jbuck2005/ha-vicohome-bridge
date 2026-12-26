@@ -5,6 +5,18 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-26: Hardening from the bridge code audit (0.4.6-dev.3)
+
+- What: four small fixes from the audit. The `last` MQTT message no longer carries the cloud's image and video links (new `has_video` flag), and telemetry drops the Wi-Fi name, location and channel. Redirects are checked hop by hop. ffmpeg and ffprobe get their own narrower AppArmor profile and no Supervisor token. Odd serials are left out and odd visit ids get no clip.
+- Status: 218 unit tests and the end-to-end test pass, and the profile parses. The new profile has not run enforced yet; CI's AppArmor job is the first check, then my own Home Assistant.
+- Next: merged into edge (#81). After the update, check that a cloud clip, an SD clip and a snapshot still appear and that the host log has no `apparmor="DENIED"` line.
+
+## 2026-12-26: bridge security audit (ha-vicohome-bridge)
+
+- What: I had the bridge code at edge 0.4.6-dev.2 audited line by line, the SD card module included.
+- Result: nothing critical or high. Package scan clean, no open Dependabot alerts. The hardening that came out of it is in 0.4.6-dev.3 (entry above).
+- Status: done. The report itself is private and stays out of this repo.
+
 ## 2026-12-25: Cloud clip repair for cameras without a card (0.4.6-dev.2)
 
 - What: with `clip_source: sd_only`, a camera without an SD card now gets its short and missing clips repaired from the cloud every hour. Cameras with a card work as before.
