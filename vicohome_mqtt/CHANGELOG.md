@@ -1,9 +1,5 @@
 # Changelog
 
-## Unreleased
-- Docs and example dashboard: removed the last mentions of the Last bird sensor's old `video_url` attribute. The
-  docs now list `has_video` and `clip_url`. The bridge itself works as before.
-
 ## 0.5.0
 Everything since 0.4.4. That includes 0.4.5, which the add-on store offered but which never had a GitHub release of
 its own. Its full list is under 0.4.5 in this changelog.
