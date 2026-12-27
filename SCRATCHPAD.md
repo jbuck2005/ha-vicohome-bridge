@@ -5,6 +5,13 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-27: ha-vicohome-bridge, prepare 0.5.0
+- I'm releasing 0.5.0 instead of 0.4.5, which reached main but never got a tag. The 0.5.0 notes cover everything since 0.4.4, and the 0.4.5 changelog entry stays.
+- It's a minor version bump because of the new account, password and night pause features, and because `video_url` is gone from the Last bird sensor.
+- The release workflow only uses the `## 0.5.0` changelog section for the draft, so that section sums up 0.4.5 too. Nothing in it needs v0.4.5 to be tagged.
+- Status: release commit ready for edge, unit and end-to-end tests pass.
+- Merged into edge (#82). Next: edge into main, delete the old v0.4.5 draft, then publish v0.5.0.
+
 ## 2026-12-26: Hardening from the bridge code audit (0.4.6-dev.3)
 
 - What: four small fixes from the audit. The `last` MQTT message no longer carries the cloud's image and video links (new `has_video` flag), and telemetry drops the Wi-Fi name, location and channel. Redirects are checked hop by hop. ffmpeg and ffprobe get their own narrower AppArmor profile and no Supervisor token. Odd serials are left out and odd visit ids get no clip.
