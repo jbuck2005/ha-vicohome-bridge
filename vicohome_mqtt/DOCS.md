@@ -42,7 +42,7 @@ This project has no connection with Vicohome or Birdnee.
 ## Entities (per camera, e.g. "Bird Cam")
 | Entity | What it is |
 |---|---|
-| `sensor.<cam>_last_bird` | Name of the newest visitor ("Unidentified" if the AI didn't name it). Attributes: latin, confidence, time, period, image/keyshot/video URLs, saved_image |
+| `sensor.<cam>_last_bird` | Name of the newest visitor ("Unidentified" if the AI didn't name it). Attributes: latin, confidence, time, period, has_video (the cloud has a video), clip_url (the saved clip), saved_image |
 | `sensor.<cam>_last_visit` | Time of the newest visit (timestamp) |
 | `sensor.<cam>_visits_today` | Visits since local midnight. Attributes: identified, species, by_bird, first, last, recent (last 10) |
 | `image.<cam>_snapshot` | The newest snapshot, stored in HA (works remotely; no expiring cloud link) |
