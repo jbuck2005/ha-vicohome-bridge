@@ -11,12 +11,14 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
+import urllib3
 
 LOG = logging.getLogger("vicohome.api")
 
@@ -34,6 +36,10 @@ DEFAULT_TENANT_ID = "vicoo"
 
 # Hosts that get the API token on a download. Matched on the URL's host name, not anywhere in the URL.
 TOKEN_DOMAINS = ("vicohome.io", "vicoo.tech")
+
+# A camera's serial goes into MQTT topics and entity ids, so only these characters are taken from the cloud.
+SERIAL_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MAX_REDIRECTS = 3
 
 # Error codes the API uses when the session is no longer valid.
 AUTH_ERROR_CODES = {-1023, -1024, -1025, -1026, -1027}
@@ -119,7 +125,7 @@ def parse_event(raw: dict[str, Any]) -> Event | None:
     trace_id = raw.get("traceId")
     serial = raw.get("serialNumber")
     ts = parse_timestamp(raw.get("timestamp"))
-    if not trace_id or not serial or ts is None:
+    if not trace_id or not serial or ts is None or not SERIAL_RE.fullmatch(str(serial)):
         return None
 
     bird, latin, confidence = "Unidentified", "", None
@@ -155,7 +161,7 @@ def parse_event(raw: dict[str, Any]) -> Event | None:
 
 def parse_device(raw: dict[str, Any]) -> Device | None:
     serial = raw.get("serialNumber")
-    if not serial:
+    if not serial or not SERIAL_RE.fullmatch(str(serial)):
         return None
 
     def as_int(key: str) -> int | None:
@@ -437,16 +443,19 @@ class VicohomeClient:
                 "needWakeupDevice": False}
         return self._post("/device/getWebrtcTicket", body)
 
-    def sd_card_present(self, serial: str) -> bool:
-        """True if the camera reports a microSD card (the cloud's Local tab status)."""
+    def sd_card(self, serial: str) -> bool | None:
+        """Does the camera report a microSD card (the cloud's Local tab status)? None: the cloud didn't say."""
         try:
             body = self._post("/library/showLocalTab", {"serialNumber": serial})
             for dev in ((body.get("data") or {}).get("sdDevices") or []):
                 if dev.get("serialNumber") == serial:
                     return bool(dev.get("hasSdCard"))
         except VicohomeError:
-            pass
+            return None
         return False
+
+    def sd_card_present(self, serial: str) -> bool:
+        return self.sd_card(serial) is True
 
     def devices(self) -> list[Device]:
         body = self._post("/device/listuserdevices", {"language": "en", "countryNo": self.country})
@@ -463,18 +472,37 @@ class VicohomeClient:
         allowed = ("https", "http") if self.base.startswith("http://") else ("https",)
         return parts.scheme.lower() in allowed and bool(parts.hostname)
 
+    def _get_checked(self, url: str) -> requests.Response | None:
+        """GET a media link, following at most MAX_REDIRECTS redirects by hand. Every address on the way has to
+        pass the same check as the first, and gets the token only if it is one of the API's own hosts. None when
+        a redirect points somewhere the bridge doesn't fetch."""
+        for _ in range(MAX_REDIRECTS + 1):
+            resp = self._session.get(url, timeout=self._timeout, headers=self._auth_headers(url), stream=True,
+                                     allow_redirects=False)
+            if resp.status_code not in (301, 302, 303, 307, 308):
+                return resp
+            target = urljoin(url, resp.headers.get("Location") or "")
+            resp.close()
+            if not self._fetchable(target):
+                return None
+            url = target
+        return None
+
     def fetch_text(self, url: str, max_bytes: int = 1_000_000) -> str | None:
         """Fetch a small text resource such as an HLS playlist (vicohome.io URLs get the token)."""
         if not self._fetchable(url):
             LOG.debug("Fetch skipped: not an https address")
             return None
         try:
-            resp = self._session.get(url, timeout=self._timeout, headers=self._auth_headers(url), stream=True)
+            resp = self._get_checked(url)
+            if resp is None:
+                LOG.debug("Fetch skipped: redirected to something other than an https address, or too often")
+                return None
             if resp.status_code != 200:
                 LOG.debug("Fetch failed: HTTP %s", resp.status_code)
                 return None
             data = resp.raw.read(max_bytes + 1, decode_content=True)
-        except requests.RequestException as err:
+        except (requests.RequestException, urllib3.exceptions.HTTPError) as err:
             LOG.debug("Fetch failed: %s", err.__class__.__name__)
             return None
         if len(data) > max_bytes:
@@ -488,12 +516,15 @@ class VicohomeClient:
             LOG.warning("Image download skipped: not an https address")
             return None
         try:
-            resp = self._session.get(url, timeout=self._timeout, headers=self._auth_headers(url), stream=True)
+            resp = self._get_checked(url)
+            if resp is None:
+                LOG.warning("Image download skipped: redirected to something other than an https address, or too often")
+                return None
             if resp.status_code != 200:
                 LOG.warning("Image download failed: HTTP %s", resp.status_code)
                 return None
             data = resp.raw.read(max_bytes + 1, decode_content=True)
-        except requests.RequestException as err:
+        except (requests.RequestException, urllib3.exceptions.HTTPError) as err:
             LOG.warning("Image download failed: %s", err.__class__.__name__)
             return None
         if len(data) > max_bytes:

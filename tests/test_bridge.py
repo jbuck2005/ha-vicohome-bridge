@@ -99,8 +99,9 @@ def test_sd_test_refetches_the_newest_clips_whatever_the_gates(monkeypatch, tmp_
     calls = []
     monkeypatch.setattr(sdfetch, "fetch_sd_clips",
                         lambda api, serial, visits, **kw: (calls.append((serial, [t for t, _ in visits])), {})[1])
-    recs = [{"serial": "camA", "trace_id": f"a{i}", "timestamp": 100 - i} for i in range(4)]
-    recs.append({"serial": "camB", "trace_id": "b0", "timestamp": 50, "sd_tries": 9, "clip_seconds": 30})
+    recs = [{"serial": "camA", "trace_id": f"camA-{i}", "timestamp": 100 - i} for i in range(4)]
+    recs.append({"serial": "camB", "trace_id": "camB-0", "timestamp": 50, "sd_tries": 9, "clip_seconds": 30})
+    recs.append({"serial": "camB", "trace_id": "../odd id", "timestamp": 99})   # can't name a file: left out
     b = _fake_bridge("cloud_first", 24)
     b._next_sd_fetch = 1e12                       # the regular window is far off: the test ignores it
     b.lock = threading.Lock()
@@ -108,7 +109,7 @@ def test_sd_test_refetches_the_newest_clips_whatever_the_gates(monkeypatch, tmp_
     b.tracker = types.SimpleNamespace(set_field=lambda *a: None,
                                       newest=lambda n: sorted(recs, key=lambda r: -r["timestamp"])[:n])
     out = bridge.Bridge.sd_test(b, 2)
-    assert calls == [("camA", ["a0", "a1"]), ("camB", ["b0"])]   # newest per camera, tries and clips ignored
+    assert calls == [("camA", ["camA-0", "camA-1"]), ("camB", ["camB-0"])]   # newest per camera, tries and clips ignored
     assert out == {"cameras": 2, "asked": 3, "saved": 0}
     assert b._next_sd_fetch == 1e12 and b.sd_testing is False
 
@@ -359,3 +360,104 @@ def test_chinese_factory_name_gets_ids_from_the_model():
 def test_other_names_leave_the_ids_to_home_assistant():
     for name in ("Bird Cam", "Robin's Test Feeder", "Caf\u00e9 d'oiseaux", "\u041a\u043e\u0440\u043c\u0443\u0448\u043a\u0430"):
         assert not any("default_entity_id" in body for _, body in _discovery(name)), name
+
+
+def _repair_bridge(tmp_path, monkeypatch, cards, **opts):
+    """A bridge with clip_source sd_only and one short clip per camera; cards: serial -> True, False or None."""
+    now = 1_000_000.0
+    recs = [{"serial": s, "trace_id": f"v-{s}", "timestamp": now - 7200, "clip_seconds": 2.0, "clip_src": "cloud"}
+            for s in cards]
+    for r in recs:
+        (tmp_path / f"{r['trace_id']}.mp4").write_bytes(b"x")
+    done = types.SimpleNamespace(remade=[], card=[], listed=[])
+    ev = lambda r: types.SimpleNamespace(trace_id=r["trace_id"], period=20.0, video_url="https://v.example/x",
+                                         received_all_slice=True)
+    b = _fake_bridge("sd_only", 1)
+    b.opts.update(opts)
+    b._next_repair = 0.0
+    b.kept_visits = lambda now: recs
+    b.clip_mode = lambda: bridge.clip_mode(b.opts)
+    b.sd_polling = lambda: bridge.sd_polling(b.opts)
+    b.sd_backfill = lambda *a: bridge.Bridge.sd_backfill(b, *a)
+    b.clips.path_for = lambda t: tmp_path / (t + ".mp4")
+    b.clips.remake = lambda serial, *a: done.remade.append(serial) or True
+    b.tracker.refresh = lambda events: 0
+    b.api = types.SimpleNamespace(sd_card=cards.get, sd_card_present=lambda s: cards[s] is True,
+                                  events=lambda start, end: done.listed.append(1) or [ev(r) for r in recs])
+    monkeypatch.setattr(sdfetch, "fetch_sd_clips", lambda api, serial, visits, **kw: done.card.append(serial) or {})
+    bridge.Bridge.repair_clips(b, now)
+    return done, b
+
+
+def test_sd_only_repairs_a_camera_without_a_card_from_the_cloud(tmp_path, monkeypatch):
+    done, b = _repair_bridge(tmp_path, monkeypatch, {"bare": False, "carded": True})
+    assert done.remade == ["bare"] and done.card == ["carded"]
+
+
+def test_a_camera_without_a_card_uses_up_no_sd_window(tmp_path, monkeypatch):
+    done, b = _repair_bridge(tmp_path, monkeypatch, {"bare": False})
+    assert done.remade == ["bare"] and done.card == [] and b._next_sd_fetch == 0.0
+
+
+def test_sd_only_leaves_the_cloud_alone_for_cameras_with_a_card(tmp_path, monkeypatch):
+    done, _ = _repair_bridge(tmp_path, monkeypatch, {"carded": True})
+    assert done.listed == [] and done.remade == [] and done.card == ["carded"]
+
+
+def test_no_answer_about_the_card_does_not_mean_no_card(tmp_path, monkeypatch):
+    done, _ = _repair_bridge(tmp_path, monkeypatch, {"unknown": None})
+    assert done.listed == [] and done.remade == []
+
+
+def test_visits_found_on_the_card_are_never_repaired_from_the_cloud(tmp_path, monkeypatch):
+    done, _ = _repair_bridge(tmp_path, monkeypatch, {"bare": False}, visit_source="sd_poll")
+    assert done.listed == [] and done.remade == []
+
+
+def test_the_cloud_not_answering_is_told_apart_from_no_card():
+    from vicohome import VicohomeClient, VicohomeError
+    answers = {"yes": [{"serialNumber": "cam", "hasSdCard": 1}], "no": [{"serialNumber": "cam", "hasSdCard": 0}],
+               "not listed": []}
+    def ask(answer):
+        def post(path, body):
+            if answer == "down":
+                raise VicohomeError("down")
+            return {"data": {"sdDevices": answers[answer]}}
+        c = VicohomeClient.__new__(VicohomeClient)
+        c._post = post
+        return c.sd_card("cam"), c.sd_card_present("cam")
+    assert [ask(a) for a in ("yes", "no", "not listed", "down")] == [(True, True), (False, False), (False, False),
+                                                                     (None, False)]
+
+
+def test_the_last_visit_is_published_without_the_clouds_links():
+    sent = {}
+    rec = {"serial": "cam", "trace_id": "visit001", "bird": "Robin", "time": "2026-01-01T10:00:00+00:00",
+           "image_url": "https://img.example/i?sig=1", "keyshot_url": "https://img.example/k?sig=1",
+           "video_url": "https://v.example/x.m3u8?sig=1", "clip_url": "/local/vicohome/visit001.mp4"}
+    b = types.SimpleNamespace(base="vicohome_mqtt", pub=lambda topic, payload, retain=True: sent.update({topic: payload}),
+                              tracker=types.SimpleNamespace(last=lambda s: rec, recent=lambda s, n: [rec],
+                                                            today=lambda s, now: {"count": 1}))
+    bridge.Bridge.publish_camera_state(b, "cam", 0.0)
+    last = sent["vicohome_mqtt/cam/last"]
+    assert not [k for k in last if k.endswith("_url") and k != "clip_url"] and "sig=" not in str(sent)
+    assert last["has_video"] is True and last["clip_url"] == "/local/vicohome/visit001.mp4"
+    assert rec["video_url"]   # the state keeps the link; only the published copy leaves it out
+
+
+def test_telemetry_says_nothing_about_the_wifi_network():
+    sent = {}
+    dev = bridge.Device(serial="cam", name="Feeder", model="CG625", ip="192.0.2.7", battery=80, signal=-50,
+                        charging=False, wifi_channel=6, location="Garden", network="HomeWifi", mac="")
+    b = types.SimpleNamespace(base="vicohome_mqtt", pub=lambda topic, payload, retain=True: sent.update({topic: payload}))
+    bridge.Bridge.publish_telemetry(b, dev)
+    assert set(sent["vicohome_mqtt/cam/telemetry"]) == {"battery", "signal", "online", "charging", "ip"}
+
+
+def test_ffmpeg_runs_without_the_supervisor_token(monkeypatch, tmp_path):
+    import subprocess
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "secret-token")
+    seen = {}
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (seen.update(kw), types.SimpleNamespace(returncode=1, stdout=b""))[1])
+    assert bridge.jpeg_frame(tmp_path / "x.mp4") is None
+    assert "SUPERVISOR_TOKEN" not in seen["env"] and seen["env"]["PATH"]

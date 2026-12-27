@@ -140,9 +140,12 @@ class Accounts:
         self.first_listing = {ev.trace_id for acc, events in listed if acc.name in first for ev in events}
         return self._merge(listed)
 
-    def sd_card_present(self, serial: str) -> bool:
+    def sd_card(self, serial: str) -> bool | None:
         acc = self._owner(serial)
-        return bool(acc) and acc.client.sd_card_present(serial)
+        return acc.client.sd_card(serial) if acc else None
+
+    def sd_card_present(self, serial: str) -> bool:
+        return self.sd_card(serial) is True
 
     def webrtc_ticket(self, serial: str) -> dict:
         acc = self._owner(serial)

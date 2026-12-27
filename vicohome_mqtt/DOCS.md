@@ -76,6 +76,7 @@ any dashboard or automation that uses the old ids.
 | `clip_source` | cloud_first | `cloud_first`: cloud, falling back to the SD card when a cloud clip is incomplete. `sd_only`: from the SD card, with the cloud clip as a stand-in until the card's clip arrives. `cloud_only`: never use the card. |
 | `sd_fetch_hours` | 1 | How often the camera may be woken to pull SD clips (1-24 h). Higher = fewer wakes, longer battery life, later SD clips. No effect with `cloud_only`. |
 | `sd_night_pause` | on | Don't wake the camera for its SD card at night. See Nights. |
+| `latitude`, `longitude` | (none) | Optional: the camera's rough location, for a night pause that fits it. Never sent anywhere. See Nights. |
 | `sd_rx_window_kb` | 1024 | Troubleshooting (64-4096). How much of an SD clip the camera may send before it waits for the bridge's acknowledgements (default 1024 kB). A smaller value, such as 128, sends the clip in smaller bursts. |
 | `sd_chunk_kb` | 0 | Troubleshooting. 0: each SD clip in one request. 64-4096: ask for the clip in byte ranges of this many kB, one after another, which may get past stalls that hit long transfers part-way. |
 | `sd_nat_candidate` | on | Troubleshooting. Without host networking, offer the camera the LAN address it saw us at last time (learnt automatically and kept in the add-on's `/data`), instead of the add-on network's private address. |
@@ -193,8 +194,9 @@ network (the same path the app uses). `clip_source` chooses how it is used:
   has a card, the bridge pulls the full recording from the card and replaces the short clip.
 - **`sd_only`**: every visit's clip is taken from the card. The cloud clip is saved straight away as a stand-in,
   and the card's full recording replaces it after the next SD fetch window. Named birds are fetched first, then
-  the newest visits (at most 6 per wake), so on a busy day some visits keep their cloud clip. If the camera has
-  no card, or the card link fails, the visit keeps its cloud clip.
+  the newest visits (at most 6 per wake), so on a busy day some visits keep their cloud clip. If the card
+  link fails, the visit keeps its cloud clip. A camera without a card gets all its clips from the cloud, and
+  short or missing ones are looked for there again every hour.
 - **`cloud_only`**: the card is never touched.
 
 **Battery note.** Every SD fetch *wakes the camera* (and briefly signs the phone app out — a camera serves one
@@ -206,12 +208,20 @@ add-on to the camera's LAN address, so the Home Assistant host must be on the ca
 
 ### Nights
 The bridge doesn't wake the camera for its SD card from 30 minutes after sunset to 30 minutes before sunrise.
-The times are estimated for the main city of Home Assistant's time zone, so the pause follows the seasons and there
-is nothing to set up. Far from that city they can be off by an hour or more. The bridge doesn't use the home's own
-location, because reading it would need access to all of Home Assistant's API.
+The pause follows the seasons and there is nothing to set up: without a location, the times are estimated for the
+main city of Home Assistant's time zone. Far from that city they can be off by an hour or more.
 
-Where the sun doesn't set or rise for days, there is no pause. If the time zone names no city (UTC, for example),
-the bridge fetches around the clock and says so in the log.
+To make them fit the camera, fill in `latitude` and `longitude`. Whole degrees are close enough (within a few minutes
+at most latitudes), so there is no need to give the exact spot. South of the equator the latitude is negative, and
+west of Greenwich, such as in the Americas, the longitude is. A location that can't fit the time zone is ignored, and
+the log says so.
+
+The bridge works out the times itself. The location stays in the add-on's settings and is never logged, published or
+sent anywhere. Home Assistant's own location isn't used, because reading it would need access to all of Home
+Assistant's API.
+
+Where the sun doesn't set or rise for days, there is no pause. If no location is set and the time zone names no city
+(UTC, for example), the bridge fetches around the clock and says so in the log.
 
 - Visits from the cloud, with their snapshots and cloud clips, keep arriving all night. Asking the cloud doesn't
   open a link to the camera.
@@ -261,7 +271,9 @@ after the log has rolled over.
 ## Security (AppArmor)
 The add-on runs under its own AppArmor profile (`apparmor.txt`). It may run Python, ffmpeg and ffprobe,
 write only to `/data`, `/tmp`, `/media` and `<config>/www`, and open IP sockets for MQTT, the cloud and
-the camera. It can't read the rest of your Home Assistant config. It runs on Home Assistant's add-on
+the camera. It can't read the rest of your Home Assistant config. ffmpeg and ffprobe, which read the video
+from the cloud and the camera, run under a narrower profile inside it: the network, `/tmp` and the clip folder
+only, so not the saved passwords in `/data`. It runs on Home Assistant's add-on
 network, not the host network, and opens no ports. If something is blocked, the host log
 (Settings > System > Logs, then **Host**) shows an `apparmor="DENIED"` line naming `vicohome_mqtt` and the
 path; please open an issue with that line (remove anything private from it first).

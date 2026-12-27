@@ -35,6 +35,12 @@ PERIOD_SLACK_S = 1.5
 REFETCH_SLACK_S = 1.0  # a saved MP4 and its playlist can differ by a fraction of a second
 
 
+def tool_env() -> dict[str, str]:
+    """The environment ffmpeg and ffprobe run with: where to find programs, and nothing else. They read video
+    from the cloud and the camera, so they don't get the Supervisor token the bridge was started with."""
+    return {"PATH": os.environ.get("PATH") or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+
+
 def playlist_ready(text: str) -> bool:
     """True when the playlist is complete (the cloud may still be uploading segments)."""
     if not text.lstrip().startswith("#EXTM3U"):
@@ -291,7 +297,7 @@ class ClipMaker:
         cmd = [self.ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                str(self.folder / clip_name(trace_id))]
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=tool_env())
             return float(res.stdout.strip()) if res.returncode == 0 else None
         except (subprocess.TimeoutExpired, OSError, ValueError):
             return None
@@ -342,7 +348,7 @@ class ClipMaker:
                "-i", playlist, "-c", "copy", "-bsf:a", "aac_adtstoasc",
                "-movflags", "+faststart", "-y", str(tmp_out)]
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout_s)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout_s, env=tool_env())
             if res.returncode != 0 or not tmp_out.exists() or tmp_out.stat().st_size < 1024:
                 # ffmpeg errors can quote the signed segment URLs: log only the first words.
                 err = (res.stderr or "").strip().splitlines()[-1:] or ["no output"]

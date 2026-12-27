@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.5.0
+Everything since 0.4.4. That includes 0.4.5, which the add-on store offered but which never had a GitHub release of
+its own. Its full list is under 0.4.5 in this changelog.
+
+**Check before updating**
+- The Last bird sensor no longer has the attributes `image_url`, `keyshot_url` and `video_url`. If a template or
+  automation reads `video_url`, use `has_video` or `clip_url` instead. If you copied the example dashboard, its
+  "clip still processing" note needs the updated line too.
+- Going back to 0.4.4 or older: type your passwords into the settings again, or restore a backup made before the
+  update. The older version can't read the saved ones.
+
+**New since 0.4.5**
+- Optional settings `latitude` and `longitude`: with them, the night pause goes by sunset and sunrise at the
+  camera's location instead of the time zone's main city. Whole degrees are close enough. The location is used only
+  inside the add-on and is never logged, published or sent anywhere. Left empty, nothing changes. A location that
+  can't fit the time zone, such as one with a missing minus sign, is ignored and the log says so.
+- `clip_source: sd_only` with a camera that has no SD card: its missing and short clips of the last two days are now
+  made again from the cloud every hour, as with `cloud_first`. Before, a clip that was still short after 30 minutes
+  stayed short. Cameras with a card work as before, and nothing extra wakes a camera.
+
+**Hardening since 0.4.5**
+- The `last` message of a camera, and so the attributes of its Last bird sensor, no longer carries the cloud's own
+  links to the picture and the video. Those links open without a login until they expire, and the broker and Home
+  Assistant's history kept them. The new `has_video` attribute says whether the cloud has a video. `clip_url`, the
+  saved clip, is unchanged.
+- Telemetry no longer carries the Wi-Fi network's name, the location name or the Wi-Fi channel. No entity used them.
+- When the bridge fetches a playlist or a picture from the cloud, it follows at most three redirects, and only to
+  `https` addresses.
+- ffmpeg and ffprobe run under a narrower AppArmor profile of their own, without the add-on's data folder (the login
+  token and saved passwords) or the media folder, and without the Supervisor token in their environment. If clips or
+  SD snapshots stop appearing after this update, look for an `apparmor="DENIED"` line in the host log.
+- A camera whose serial has anything other than letters, digits, `_` or `-` is left out, since the serial names its
+  MQTT topics. A visit whose id can't name a file is still shown, without a clip.
+
+**Also new since 0.4.4 (already in 0.4.5)**
+- More than one account at once, with the new `extra_accounts` option.
+- Passwords that have logged in are kept by the bridge and no longer stay readable in the add-on's settings. They
+  are hidden, not encrypted.
+- Nights off: the camera isn't woken for its SD card from 30 minutes after sunset to 30 minutes before sunrise. Turn
+  off `sd_night_pause` to use the card around the clock as before.
+- Fixed: after one kind of expired login, no visits came in, even after a restart. The bridge now logs in again by
+  itself.
+- `clips_to_keep` and `clips_max` now count for each camera on its own. With several cameras, allow disk space for
+  each.
+- Fixed: visits whose video link came late stayed without a clip, a camera on no account showed as online, the model
+  was missing after a restart, and new cameras with a Chinese factory name got pinyin entity ids.
+- Clips and snapshots from the cloud are only fetched over https, `media_folder` is kept to a single folder name,
+  and an SD card recording over 256 MB is refused.
+- New tested camera: the isYoung G19, on a Vicohome account with firmware 1.19.900. SD card clips aren't tested on
+  this model.
+
+**Proven or not**
+- Seen working on a test system: two Vicohome accounts at once, passwords moved out of the settings, logging in
+  again after an expiry, a camera moved between accounts, and the night pause with the time zone's estimate (it
+  started after sunset and ended in the morning, over one night). How well the estimate fits other homes, and how much battery the
+  pause saves, isn't measured.
+- New, and seen working on a test system for hours and not days: the narrower ffmpeg profile. New cloud clips and SD
+  card clips were saved under it. Saving snapshot files (`save_images`) under it is covered by automated tests only.
+- Only covered by automated tests: `latitude` and `longitude`, cloud repairs for a camera without a card in
+  `sd_only`, the redirect limit, the serial and visit id checks, late video links, the separate clip limits once
+  they are full, one account failing while another works, changing a password, a refused password and
+  `mqtt_password`. Restoring a backup hasn't been tried.
+- Not tried on real cameras: SD card clips through an extra account, and Birdnee next to Vicohome. The Birdnee login
+  still hasn't been tested by the maintainer.
+- Not fixed: SD card downloads can still stall or fail. The cloud clip is used instead when there is one.
+
 ## 0.4.5
 **New**
 - More than one account at once. List extra accounts under the new `extra_accounts` option, each with its own

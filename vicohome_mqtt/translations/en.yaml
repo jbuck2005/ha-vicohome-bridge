@@ -61,8 +61,19 @@ configuration:
     name: Leave the camera alone at night
     description: >-
       On (default): the bridge doesn't wake the camera for its SD card from 30 minutes after sunset to 30 minutes
-      before sunrise, estimated from Home Assistant's time zone. Clips still missing are fetched in the morning.
+      before sunrise, going by the location below or, without one, the time zone. Clips still missing are fetched in the morning.
       Visits from the cloud keep arriving all night. No effect with cloud_only.
+  latitude:
+    name: Latitude (optional)
+    description: >-
+      For the night pause: makes sunset and sunrise fit the camera's location. Whole degrees are close enough, for
+      example 52. South of the equator is negative. Fill in the longitude too. Used only inside the add-on, never
+      sent anywhere. Left empty, the main city of the time zone is used.
+  longitude:
+    name: Longitude (optional)
+    description: >-
+      Goes with the latitude. Whole degrees are close enough. West of Greenwich, such as all of the Americas, is
+      negative, for example -100.
   sd_rx_window_kb:
     name: SD receive window (kB)
     description: >-
