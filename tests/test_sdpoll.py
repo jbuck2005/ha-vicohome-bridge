@@ -50,6 +50,7 @@ def _fake(tmp_path, opts=None):
     b.publish_live_event = lambda rec: b.events.append(rec["trace_id"])
     b._save_sd_clip = lambda rec, clip: b"\xff\xd8frame"
     b._sd_known = lambda serial: bridge.Bridge._sd_known(b, serial)
+    b.mark_late = lambda new: bridge.Bridge.mark_late(b, new)
     b.ingest_sd_recordings = lambda *a: bridge.Bridge.ingest_sd_recordings(b, *a)
     return b
 

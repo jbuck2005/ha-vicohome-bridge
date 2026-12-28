@@ -120,9 +120,10 @@ def make_bridge(tmp_path, api, tracker):
     b = bridge.Bridge.__new__(bridge.Bridge)
     b.opts, b.api, b.tracker, b.clips = {"bootstrap_hours": 24}, api, tracker, None
     b._no_link, b.live, b.images = set(), [], []
+    b._next_look_back = 0.0
     b.ensure_discovery = lambda s: None
     b.handle_image = lambda rec, publish: b.images.append((rec["trace_id"], publish))
-    b.publish_live_event = lambda rec: b.live.append(rec["trace_id"])
+    b.publish_live_event = lambda rec, motion=True: b.live.append(rec["trace_id"])
     return b
 
 
@@ -150,6 +151,19 @@ def test_a_camera_moved_to_a_new_account_keeps_its_history(tmp_path):
     assert b.live == ["feeder3"]
     t.save()
     assert Tracker(t.path, ZoneInfo("UTC")).account_polls == {"k1": NOW + 60, "k2": NOW + 60}
+
+
+def test_a_longer_look_back_stops_where_each_account_began():
+    """An account's older visits aren't new just because a poll looks further back."""
+    one = FakeClient(["camA"], [visit("a1", "camA", NOW - 5 * 3600)])
+    two = FakeClient(["camB"], [visit("before", "camB", NOW - 5 * 3600)])
+    api, clock = make(one, two, {"k1": NOW - 60})      # the second account is new
+    api.devices()
+    api.new_events(NOW - 1800, NOW, 1)
+    assert two.windows == [NOW - 3600]
+    clock.now = NOW + 60
+    assert [e.trace_id for e in api.new_events(NOW + 60 - 86400, NOW + 60, 1)] == ["a1"]
+    assert two.windows[-1] == NOW - 3600 and api.since == {"k2": NOW - 3600}
 
 
 def test_accounts_come_from_the_options(tmp_path, monkeypatch, caplog):

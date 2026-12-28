@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 import requests
 
+from tracker import MAX_WINDOW_S, OVERLAP_S
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
 LOG = logging.getLogger("vicohome.accounts")
@@ -25,8 +26,6 @@ FAILURES = (VicohomeError, requests.RequestException, ValueError)
 LOGIN_RETRY_S = 900      # after a refused login: don't hammer the login endpoint
 MAX_RETRY_S = 1800
 URLS_KEPT = 4000         # links whose account is remembered
-OVERLAP_S = 1800         # the same overlap as Tracker.window_start
-MAX_WINDOW_S = 24 * 3600
 
 
 class _Account:
@@ -46,14 +45,16 @@ def _named(acc: _Account, err: Exception) -> VicohomeError:
 
 class Accounts:
     """`polls` maps an account's key to the end of its last event listing. The caller keeps it across restarts,
-    so visits of an account that was down are still found when it comes back."""
+    so visits of an account that was down are still found when it comes back. `since` maps it to the start of its
+    first listing, kept the same way: a longer look back must not take older visits for new ones."""
 
     provider = "account"
 
     def __init__(self, clients: list[tuple[int, str, VicohomeClient]], polls: dict[str, float], interval: float = 60,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, since: dict[str, float] | None = None) -> None:
         self.accounts = [_Account(*c) for c in clients]
         self.polls = polls
+        self.since = {} if since is None else since
         self.interval = interval
         self.clock = clock
         self.first_listing: set[str] = set()   # trace ids from accounts listed for the first time (last new_events)
@@ -130,12 +131,16 @@ class Accounts:
         listed from where it stopped, and one never listed before from `bootstrap_hours` ago."""
         def listing(acc: _Account) -> list[Event]:
             last = self.polls.get(acc.key)
-            since = min(start, last - OVERLAP_S) if last else end - bootstrap_hours * 3600
-            return acc.client.events(max(since, end - MAX_WINDOW_S) if last else since, end)
+            if not last:
+                return acc.client.events(end - bootstrap_hours * 3600, end)
+            since = min(start, last - OVERLAP_S)
+            return acc.client.events(max(since, end - MAX_WINDOW_S, self.since.get(acc.key, 0)), end)
 
         listed = self._each(listing)
         first = {acc.name for acc, _ in listed if not self.polls.get(acc.key)}
         for acc, _ in listed:
+            if not self.polls.get(acc.key):
+                self.since[acc.key] = end - bootstrap_hours * 3600
             self.polls[acc.key] = end
         self.first_listing = {ev.trace_id for acc, events in listed if acc.name in first for ev in events}
         return self._merge(listed)

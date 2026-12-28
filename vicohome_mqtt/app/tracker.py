@@ -20,6 +20,8 @@ from vicohome import Event
 LOG = logging.getLogger("vicohome.tracker")
 
 SEEN_KEEP_S = 7 * 24 * 3600
+OVERLAP_S = 1800              # a poll's window reaches this far back past the previous poll
+MAX_WINDOW_S = 24 * 3600      # no poll after the first start looks further back than this
 
 
 def event_record(ev: Event, tz: tzinfo) -> dict[str, Any]:
@@ -43,6 +45,7 @@ class Tracker:
         self.tracked_since: float | None = None  # visits are complete from this time on
         self.clip_budget: dict[str, Any] = {}
         self.account_polls: dict[str, float] = {}  # with extra_accounts: account key -> end of its last listing
+        self.account_since: dict[str, float] = {}  # account key -> start of its first listing
         self.sd_stats: dict[str, Any] = {}  # local date -> SD card run counts (no ids), plus "last"
         self.dirty = False
         self._load()
@@ -66,6 +69,7 @@ class Tracker:
         self.clip_budget = data.get("clip_budget") or {}
         self.sd_stats = data.get("sd_stats") or {}
         self.account_polls = {k: float(v) for k, v in (data.get("account_polls") or {}).items()}
+        self.account_since = {k: float(v) for k, v in (data.get("account_since") or {}).items()}
         if not self.daily:  # state from 0.1/0.2: rebuild the counts from the history
             for cam in self.cameras.values():
                 for rec in cam.get("history", []):
@@ -81,7 +85,7 @@ class Tracker:
                        "last_sd_poll": self.last_sd_poll,
                        "daily": self.daily, "tracked_since": self.tracked_since,
                        "clip_budget": self.clip_budget, "sd_stats": self.sd_stats,
-                       "account_polls": self.account_polls}, fh)
+                       "account_polls": self.account_polls, "account_since": self.account_since}, fh)
         os.replace(tmp, self.path)
         self.dirty = False
 
@@ -100,17 +104,18 @@ class Tracker:
         return bool(self.seen) or self.last_poll > 0
 
     # ---- events ---------------------------------------------------------
-    def window_start(self, now: float, bootstrap_hours: float, overlap_s: float = 1800) -> float:
+    def window_start(self, now: float, bootstrap_hours: float, overlap_s: float = OVERLAP_S) -> float:
         """Where the next query should start.
 
         The cloud sometimes lists an event a few minutes after it happened, so the window
-        overlaps the previous poll; duplicates are dropped by trace id.
+        overlaps the previous poll; duplicates are dropped by trace id. It never reaches back past the
+        start of the first listing: visits from before that aren't new.
         """
         if not self.bootstrapped:
             if self.tracked_since is None:
                 self.tracked_since = now - bootstrap_hours * 3600
             return now - bootstrap_hours * 3600
-        return max(self.last_poll - overlap_s, now - 24 * 3600)
+        return max(self.last_poll - overlap_s, now - MAX_WINDOW_S, self.tracked_since or 0)
 
     def ingest(self, events: list[Event]) -> list[Event]:
         """Record events and return the ones not seen before, oldest first."""

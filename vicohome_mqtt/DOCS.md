@@ -44,10 +44,10 @@ This project has no connection with Vicohome or Birdnee.
 |---|---|
 | `sensor.<cam>_last_bird` | Name of the newest visitor ("Unidentified" if the AI didn't name it). Attributes: latin, confidence, time, period, has_video (the cloud has a video), clip_url (the saved clip), saved_image |
 | `sensor.<cam>_last_visit` | Time of the newest visit (timestamp) |
-| `sensor.<cam>_visits_today` | Visits since local midnight. Attributes: identified, species, by_bird, first, last, recent (last 10) |
+| `sensor.<cam>_visits_today` | Visits since local midnight. Attributes: identified, species, by_bird, first, last, recent (last 10), late (see Late visits) |
 | `image.<cam>_snapshot` | The newest snapshot, stored in HA (works remotely; no expiring cloud link) |
 | `event.<cam>_visit` | Fires once per NEW visit (`bird` / `unidentified`) - use it to trigger automations |
-| `binary_sensor.<cam>_motion` | On for `motion_seconds` after each new visit |
+| `binary_sensor.<cam>_motion` | On for `motion_seconds` after each new visit (not for one found more than 30 minutes late) |
 | `sensor.<cam>_battery`, `sensor.<cam>_wifi_signal`, `binary_sensor.<cam>_online`, `binary_sensor.<cam>_charging`, `sensor.<cam>_ip_address` | Camera health |
 | `sensor.<cam>_cloud_status`, `sensor.<cam>_last_cloud_poll` | Bridge health (`ok`, `error`, `login error`) |
 
@@ -134,6 +134,17 @@ password. See [Passwords](#passwords) for changing one.
   `error` or `login error` for every camera; its `accounts` attribute says which account it is. The log and the
   entities use numbers (account 1 is the first), never the email.
 - A camera that several accounts can see is only polled through the first of them.
+
+## Late visits
+A visit normally shows up within a minute or two. When a camera was offline, or its upload was slow, the cloud can list
+a visit hours after it happened. Every 15 minutes the bridge therefore asks the cloud for the last 24 hours instead of
+the last half hour. Only the cloud is asked, so no camera wakes up for it.
+
+- A late visit counts on the day it happened, gets its snapshot and clip, and fires the visit event with its real time.
+  It doesn't turn the motion sensor on, and the snapshot entity keeps showing the newest visit.
+- Visits that reach the cloud more than 24 hours late are not picked up.
+- If ten newer visits came first, the late one is not in the `recent` attribute. It is in `late` for a while instead:
+  ten minutes with its clip, or an hour without one, 15 visits at a time. un-subscribird reads it there.
 
 ## Passwords
 Type each password into the settings once. After it has logged in, the bridge saves it in its own `/data` folder
