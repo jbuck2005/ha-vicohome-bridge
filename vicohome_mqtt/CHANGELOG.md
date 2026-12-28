@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- Visits that reach the cloud late are found up to 24 hours after they happened, for example when a camera was offline
+  and uploads them afterwards. Until now a visit listed more than 30 minutes late was missed. Every 15 minutes, and at
+  the start, one poll asks the cloud for the whole last day; the others still ask for the last half hour. This never
+  wakes a camera. The first poll after this update can bring in visits that were missed during the last day.
+- A visit found more than 30 minutes after it happened fires the visit event, with its real time, but no longer turns
+  the motion sensor on. This includes visits picked up after an outage.
+- The snapshot stays the newest visit's: an older visit that arrives later no longer replaces it.
+- `sensor.<cam>_visits_today` has a new attribute `late`: visits that turned up too late to be among the last 10 in
+  `recent`, for as long as another program needs to pick them up (ten minutes with a clip, an hour without).
 - Docs and example dashboard: removed the last mentions of the Last bird sensor's old `video_url` attribute. The
   docs now list `has_video` and `clip_url`. The bridge itself works as before.
 

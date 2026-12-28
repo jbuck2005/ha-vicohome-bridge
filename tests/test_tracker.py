@@ -101,6 +101,16 @@ def test_window_start(tmp_path):
     tr.ingest([parse_event(raw("a", now - 100))])
     tr.last_poll = now - 60
     assert tr.window_start(now, 24) == now - 60 - 1800
+    assert tr.window_start(now + 3600, 24, 86400) == now + 3600 - 86400   # a day at most
+    assert tr.window_start(now + 60, 24, 86400) == now + 60 - 86400
+
+
+def test_window_never_reaches_past_the_first_listing(tmp_path):
+    tr = Tracker(str(tmp_path / "s.json"), TZ)
+    now = 1793830000
+    assert tr.window_start(now, 0) == now      # bootstrap_hours 0: no history wanted
+    tr.last_poll = now
+    assert tr.window_start(now + 60, 0, 86400) == now
 
 
 def test_today_summary(tmp_path):

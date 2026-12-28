@@ -272,13 +272,112 @@ def test_a_link_that_comes_later_gets_the_visit_its_clip(tmp_path):
     b._no_link = set()
     b.ensure_discovery = lambda s: None
     b.handle_image = lambda rec, publish: None
-    b.publish_live_event = lambda rec: None
+    b.publish_live_event = lambda rec, motion=True: None
+    b._next_look_back = 0.0
     b.api = types.SimpleNamespace(events=lambda start, end: [_visit("visit001", "cam", now - 30)])
     b.cloud_visits(now)
     assert not b.clips.pending
     b.api.events = lambda start, end: [_visit("visit001", "cam", now - 30, url="https://v/1")]
     b.cloud_visits(now + 60)
     assert b.clips.pending["visit001"]["video_url"] == "https://v/1"
+
+
+NOW = 1_800_000_000.0
+
+
+def _late_bridge(tmp_path, visits):
+    """A bridge that has been running for days; the fake cloud lists `visits` within the window it is asked for."""
+    b = bridge.Bridge.__new__(bridge.Bridge)
+    b.base, b.opts, b.clips = "t", {"bootstrap_hours": 24}, None
+    b.tracker = _tracker(tmp_path)
+    b.tracker.tracked_since, b.tracker.last_poll = NOW - 9 * 86400, NOW - 60
+    b._no_link, b._late_shown, b._next_look_back = set(), {}, 0.0
+    b.windows, b.sent, b.images = [], [], []
+    b.ensure_discovery = lambda s: None
+    b.pub = lambda topic, payload, retain=True: b.sent.append((topic, payload))
+    b.handle_image = lambda rec, publish: b.images.append((rec["trace_id"], publish))
+
+    def events(start, end):
+        b.windows.append(end - start)
+        return [v for v in visits if start <= v.timestamp <= end]
+    b.api = types.SimpleNamespace(events=events)
+    return b
+
+
+def _poll(b, now):
+    b.cloud_visits(now)
+    b.tracker.last_poll = now
+
+
+def _today(b, now):
+    b.sent.clear()
+    b.publish_camera_state("cam", now)
+    return next(p for t, p in b.sent if t == "t/cam/today")
+
+
+def test_a_visit_listed_hours_late_is_found_within_15_minutes(tmp_path, caplog):
+    visits = [_visit("newest01", "cam", NOW - 40)]
+    b = _late_bridge(tmp_path, visits)
+    _poll(b, NOW)
+    visits.append(_visit("late0001", "cam", NOW - 6 * 3600))     # uploaded six hours after it happened
+    b.sent.clear()
+    with caplog.at_level("INFO"):
+        for i in range(1, 16):
+            assert "late0001" not in b.tracker.seen
+            _poll(b, NOW + 60 * i)
+    assert "late0001" in b.tracker.seen and "found 375 min after it happened" in caplog.text
+    assert b.windows == [86400] + [1860] * 14 + [86400]           # only every 15 minutes is a whole day asked for
+    assert [t for t, _ in b.sent] == ["t/cam/event"]              # the event, but no motion hours afterwards
+    assert b.images == [("newest01", True), ("late0001", False)]  # the snapshot stays the newest visit's
+    assert b.tracker.last("cam")["trace_id"] == "newest01"
+
+
+def test_a_failed_look_back_is_tried_again_at_the_next_poll(tmp_path):
+    import pytest
+    from vicohome import VicohomeError
+    b = _late_bridge(tmp_path, [])
+    ok = b.api.events
+
+    def down(start, end):
+        raise VicohomeError("down")
+    b.api.events = down
+    with pytest.raises(VicohomeError):
+        b.cloud_visits(NOW)
+    b.api.events = ok
+    _poll(b, NOW + 120)
+    assert b.windows == [86400]
+
+
+def test_a_look_back_does_not_repeat_visits_known_under_another_id(tmp_path):
+    """After a switch from sd_poll to cloud, the cloud lists the visits that were read off the card."""
+    b = _late_bridge(tmp_path, [_visit("cloud001", "cam", NOW - 7197), _visit("cloud002", "cam", NOW - 9000)])
+    b.tracker.ingest([_visit("sd-1", "cam", NOW - 7200, period=20)])
+    _poll(b, NOW)
+    assert "cloud001" not in b.tracker.seen and "cloud002" in b.tracker.seen
+
+
+def test_late_visits_outside_the_newest_ten_are_passed_on_until_their_clip_was(tmp_path):
+    import json
+    visits = [_visit(f"visit{i:03}", "cam", NOW - 60 * i - 40) for i in range(12)]
+    b = _late_bridge(tmp_path, visits)
+    b.tracker.ingest(visits)
+    visits += [_visit(f"late{i:04}", "cam", NOW - 36000 + i) for i in range(20)]
+    _poll(b, NOW)
+    today = _today(b, NOW)
+    assert [r["trace_id"] for r in today["recent"]] == [f"visit{i:03}" for i in range(10)]
+    assert [r["trace_id"] for r in today["late"]] == [f"late{i:04}" for i in range(15)]    # the oldest first
+    for i in range(15):
+        b.tracker.set_field("cam", f"late{i:04}", "clip_url", f"/local/vicohome/late{i:04}.mp4")
+    assert _today(b, NOW + 300)["late"][0]["clip_url"] == "/local/vicohome/late0000.mp4"
+    assert len(_today(b, NOW + 899)["late"]) == 15                                         # ten minutes with a clip
+    assert [r["trace_id"] for r in _today(b, NOW + 900)["late"]] == [f"late{i:04}" for i in range(15, 20)]
+    assert _today(b, NOW + 900 + 3600)["late"] == []                                       # an hour without one
+    assert b._late_shown == {}
+    # Home Assistant's recorder skips attributes over 16 kB.
+    full = {"time": "2027-01-15T03:00:00-05:00", "bird": "Rose-breasted Grosbeak", "latin": "Pheucticus ludovicianus",
+            "confidence": 97.5, "saved_image": "vicohome/bird_cam/2027-01-15/030000_rose_breasted_grosbeak.jpg",
+            "clip_url": "/local/vicohome/" + "x" * 40 + ".mp4", "trace_id": "x" * 40}
+    assert len(json.dumps([full] * (bridge.RECENT_IN_ATTRIBUTES + bridge.LATE_IN_ATTRIBUTES))) < 14_000
 
 
 def _status_bridge(serials):
@@ -437,7 +536,8 @@ def test_the_last_visit_is_published_without_the_clouds_links():
            "video_url": "https://v.example/x.m3u8?sig=1", "clip_url": "/local/vicohome/visit001.mp4"}
     b = types.SimpleNamespace(base="vicohome_mqtt", pub=lambda topic, payload, retain=True: sent.update({topic: payload}),
                               tracker=types.SimpleNamespace(last=lambda s: rec, recent=lambda s, n: [rec],
-                                                            today=lambda s, now: {"count": 1}))
+                                                            today=lambda s, now: {"count": 1}),
+                              late_visits=lambda s, now: [])
     bridge.Bridge.publish_camera_state(b, "cam", 0.0)
     last = sent["vicohome_mqtt/cam/last"]
     assert not [k for k in last if k.endswith("_url") and k != "clip_url"] and "sig=" not in str(sent)

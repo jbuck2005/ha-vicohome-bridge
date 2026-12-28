@@ -32,10 +32,10 @@ from accounts import Accounts
 from clips import PERIOD_SLACK_S, TRACE_RE, TRUST_AFTER_S, ClipBudget, ClipMaker, mp4_seconds, tool_env
 from logins import SAVED, Logins, account_key, mqtt_key
 from night import Night
-from tracker import Tracker
+from tracker import MAX_WINDOW_S, OVERLAP_S, Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.5.1-dev.1"
+VERSION = "0.5.1-dev.2"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -45,6 +45,13 @@ EXTRA_TOKEN_FILE = "/data/token-{}.json"   # one for each of extra_accounts
 LOGINS_FILE = "/data/logins.json"          # the passwords, once they are out of the settings
 MEDIA_ROOT = Path("/media")
 RECENT_IN_ATTRIBUTES = 10
+# Visits that reach the cloud late (a camera that was offline uploads them afterwards): the regular poll only looks
+# back OVERLAP_S, so this often one looks back MAX_WINDOW_S. That is also how long clips are kept past the limit.
+LOOK_BACK_EVERY_S = 15 * 60
+# A new visit that isn't among the newest RECENT_IN_ATTRIBUTES is passed on in the "late" list of the today message,
+# this many at a time: until its clip has been there for a while, or for an hour without one.
+LATE_IN_ATTRIBUTES = 15
+LATE_WITH_CLIP_S, LATE_WITHOUT_CLIP_S = 600, 3600
 CLOUD_LINKS = ("image_url", "keyshot_url", "video_url")   # kept in the state file, never published
 # Clip repair: how often the kept visits of the last REPAIR_WINDOW_S are checked against the cloud,
 # how soon after a start, and how many times one clip is made again before it is left alone.
@@ -274,15 +281,17 @@ def cloud_api(opts: dict[str, Any], tracker: Tracker, store: Logins | None = Non
             path.unlink(missing_ok=True)   # the login of an account that was removed
     if len(usable) == 1:
         tracker.account_polls.clear()
+        tracker.account_since.clear()
         return next(iter(usable.values()))[1]
     if tracker.bootstrapped and not tracker.account_polls:
         # Accounts were just added: the first one carries on from the bridge's last poll.
         tracker.account_polls[next(iter(usable))] = tracker.last_poll or time.time()
     for key in set(tracker.account_polls) - set(usable):
         del tracker.account_polls[key]
+        tracker.account_since.pop(key, None)
     LOG.info("Using %d accounts", len(usable))
     return Accounts([(n, key, client) for key, (n, client) in usable.items()], tracker.account_polls,
-                    max(30, int(opts["poll_interval"])))
+                    max(30, int(opts["poll_interval"])), since=tracker.account_since)
 
 
 class Bridge:
@@ -323,6 +332,8 @@ class Bridge:
         self.budget = ClipBudget(self.tracker.clip_budget, int(self.opts["clips_to_keep"]),
                                  int(self.opts["clips_max"]))
         self._no_link: set[str] = set()   # visits already logged as having no video link
+        self._late_shown: dict[tuple[str, bool], float] = {}   # (visit, has a clip) -> in the "late" list since
+        self._next_look_back = 0.0  # next poll that looks back a whole day (LOOK_BACK_EVERY_S)
         self._last_save = 0.0
         self._next_repair = time.time() + REPAIR_FIRST_AFTER_S
         self._next_sd_fetch = 0.0   # next time the camera may be woken for SD clips (sd_fetch_hours)
@@ -1014,18 +1025,46 @@ class Bridge:
             self.pub(f"{self.base}/{serial}/last", shown)
         today = self.tracker.today(serial, now)
         # Keep attributes small (HA's recorder skips attributes over 16 kB): no cloud URLs here.
-        today["recent"] = [
-            {k: r.get(k) for k in ("time", "bird", "latin", "confidence", "saved_image", "clip_url", "trace_id")}
-            for r in self.tracker.recent(serial, RECENT_IN_ATTRIBUTES)]
+        for key, recs in (("recent", self.tracker.recent(serial, RECENT_IN_ATTRIBUTES)),
+                          ("late", self.late_visits(serial, now))):
+            today[key] = [{k: r.get(k) for k in ("time", "bird", "latin", "confidence", "saved_image", "clip_url",
+                                                 "trace_id")} for r in recs]
         self.pub(f"{self.base}/{serial}/today", today)
 
-    def publish_live_event(self, rec: dict[str, Any]) -> None:
+    def mark_late(self, new: list[Event]) -> None:
+        """Have the new visits that the "recent" list has no room for passed on in the "late" list."""
+        for serial in {ev.serial for ev in new}:
+            shown = {r["trace_id"] for r in self.tracker.recent(serial, RECENT_IN_ATTRIBUTES)}
+            for ev in new:
+                if ev.serial == serial and ev.trace_id not in shown:
+                    self.tracker.set_field(serial, ev.trace_id, "late", True)
+
+    def late_visits(self, serial: str, now: float) -> list[dict[str, Any]]:
+        """The visits for the "late" list, oldest first. One that has been in it long enough makes room."""
+        out = []
+        for rec in reversed(self.tracker.recent(serial, self.tracker.history_size)):
+            if not rec.get("late"):
+                continue
+            trace_id, clip = rec["trace_id"], bool(rec.get("clip_url"))
+            since = self._late_shown.setdefault((trace_id, clip), now)
+            if now - since >= (LATE_WITH_CLIP_S if clip else LATE_WITHOUT_CLIP_S):
+                self.tracker.set_field(serial, trace_id, "late", False)
+                self._late_shown.pop((trace_id, True), None)
+                self._late_shown.pop((trace_id, False), None)
+                continue
+            out.append(rec)
+            if len(out) == LATE_IN_ATTRIBUTES:
+                break
+        return out
+
+    def publish_live_event(self, rec: dict[str, Any], motion: bool = True) -> None:
         t = f"{self.base}/{rec['serial']}"
         self.pub(f"{t}/event", {
             "event_type": "bird" if rec["identified"] else "unidentified",
             **{k: rec.get(k) for k in ("bird", "latin", "confidence", "time", "trace_id",
                                         "period", "saved_image")}}, retain=False)
-        self.pub(f"{t}/motion", "ON", retain=False)
+        if motion:
+            self.pub(f"{t}/motion", "ON", retain=False)
 
     def publish_bridge(self, status: str) -> None:
         self.pub(f"{self.base}/bridge", {
@@ -1083,17 +1122,25 @@ class Bridge:
     def cloud_visits(self, now: float) -> None:
         """New visits from the cloud's event list (visit_source cloud)."""
         bootstrap = not self.tracker.bootstrapped
-        start = self.tracker.window_start(now, float(self.opts["bootstrap_hours"]))
+        look_back = now >= self._next_look_back
+        start = self.tracker.window_start(now, float(self.opts["bootstrap_hours"]),
+                                          MAX_WINDOW_S if look_back else OVERLAP_S)
         quiet: set[str] = set()   # history of an account listed for the first time: no events, like the first start
         if isinstance(self.api, Accounts):
             events = self.api.new_events(start, now, float(self.opts["bootstrap_hours"]))
             quiet = self.api.first_listing
-            events = [e for e in events if e.trace_id not in quiet or not self._have_visit(e)]
         else:
             events = self.api.events(start, now)
+        if look_back:
+            self._next_look_back = now + LOOK_BACK_EVERY_S
+        # An older visit can be one we have under another id.
+        events = [e for e in events if e.trace_id in self.tracker.seen
+                  or (e.trace_id not in quiet and e.timestamp >= now - OVERLAP_S) or not self._have_visit(e)]
         new: list[Event] = self.tracker.ingest(events)
         if new:
             LOG.info("%d new event(s)%s", len(new), " (initial history load)" if bootstrap else "")
+            if not bootstrap:
+                self.mark_late([e for e in new if e.trace_id not in quiet])
         # The query window overlaps earlier polls, so recent visits come back with the cloud's
         # newer video length: a clip can grow after the visit is first listed.
         self.tracker.refresh(events)
@@ -1105,15 +1152,21 @@ class Bridge:
         newest: dict[str, dict[str, Any]] = {}
         for ev in new:
             self.ensure_discovery(ev.serial)
-            rec = next(r for r in self.tracker.recent(ev.serial, 500) if r["trace_id"] == ev.trace_id)
+            rec = next((r for r in self.tracker.recent(ev.serial, self.tracker.history_size)
+                        if r["trace_id"] == ev.trace_id), None)
+            if rec is None:
+                continue   # older than the whole history
             if bootstrap or ev.trace_id in quiet:
                 newest[ev.serial] = rec
                 self.handle_image(rec, publish=False)
             else:
-                LOG.info("%s: %s%s at %s", ev.camera_name, ev.bird,
-                         f" ({ev.confidence:.0f}%)" if ev.confidence else "", rec["time"])
-                self.handle_image(rec, publish=True)
-                self.publish_live_event(rec)
+                old = now - ev.timestamp > OVERLAP_S
+                LOG.info("%s: %s%s at %s%s", ev.camera_name, ev.bird,
+                         f" ({ev.confidence:.0f}%)" if ev.confidence else "", rec["time"],
+                         f" (found {(now - ev.timestamp) // 60:.0f} min after it happened)" if old else "")
+                # The snapshot entity shows the newest visit, so a late one's picture is only saved.
+                self.handle_image(rec, publish=self.tracker.last(ev.serial)["trace_id"] == ev.trace_id)
+                self.publish_live_event(rec, motion=not old)
                 if self.clips:   # with sd_only the cloud clip stands in until the card's full clip replaces it
                     self.clips.queue(ev.serial, ev.trace_id, rec.get("video_url", ""),  # made at the end of the poll
                                      rec.get("period"), rec["timestamp"])
@@ -1131,14 +1184,18 @@ class Bridge:
 
     def _have_visit(self, ev: Event) -> bool:
         """True if the history has this visit under another id: a camera moved to another account may have
-        its earlier visits listed again there."""
-        return any(abs(r["timestamp"] - ev.timestamp) < 2 and r["trace_id"] != ev.trace_id
+        its earlier visits listed again there, and visits read off the SD card have ids of their own."""
+        def same(r: dict[str, Any]) -> bool:
+            if str(r["trace_id"]).startswith("sd-"):   # the card's recording starts a little before or after
+                return r["timestamp"] - 5 <= ev.timestamp <= r["timestamp"] + float(r.get("period") or 20) + 2
+            return abs(r["timestamp"] - ev.timestamp) < 2
+        return any(r["trace_id"] != ev.trace_id and same(r)
                    for r in (self.tracker.cameras.get(ev.serial) or {}).get("history", []))
 
     def note_missing_links(self, events: list[Event], now: float) -> None:
         """Log once for each recent visit the cloud still lists without a video link, with the names (never the
         values) of the fields it did send."""
-        waiting = {e.trace_id: e for e in events if not e.video_url and NO_LINK_AFTER_S <= now - e.timestamp < 3600}
+        waiting = {e.trace_id: e for e in events if not e.video_url and NO_LINK_AFTER_S <= now - e.timestamp < OVERLAP_S}
         for trace_id, ev in waiting.items():
             if trace_id not in self._no_link:
                 LOG.info("%s: no video link from the cloud %d min after a visit, so no clip (length %s s; fields: %s)",
@@ -1224,6 +1281,8 @@ class Bridge:
         new = self.tracker.ingest(events)
         if new:
             LOG.info("%d new visit(s) on the SD card%s", len(new), " (initial history load)" if bootstrap else "")
+            if not bootstrap:
+                self.mark_late(new)
         newest = None
         for ev in new:
             self.ensure_discovery(serial)
