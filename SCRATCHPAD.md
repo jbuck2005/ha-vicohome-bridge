@@ -5,6 +5,14 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-28: Visits that reach the cloud late
+
+**Changed:** `dev/late-visits`, 0.5.1-dev.2. Every 15 minutes the bridge asks the cloud for the last 24 hours instead of 30 minutes. The 30 minutes was a default from the first version, not a measured number. Late visits don't trigger motion or replace the newest snapshot, and a new `late` list hands them to the station.
+**Checked:** 224 tests and the end-to-end run pass with made-up visits. Not seen with a real late visit yet.
+**Next:** PR into edge, then watch the log for "found N min after it happened".
+
+---
+
 ## 2026-12-27: ha-vicohome-bridge, prepare 0.5.0
 - I'm releasing 0.5.0 instead of 0.4.5, which reached main but never got a tag. The 0.5.0 notes cover everything since 0.4.4, and the 0.4.5 changelog entry stays.
 - It's a minor version bump because of the new account, password and night pause features, and because `video_url` is gone from the Last bird sensor.
