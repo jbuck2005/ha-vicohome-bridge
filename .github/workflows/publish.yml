@@ -1,0 +1,114 @@
+name: Publish
+
+# Builds the ready-made add-on image for the version in vicohome_mqtt/config.yaml, once every check has passed:
+#   ghcr.io/<owner>/vicohome-mqtt-bridge:<version>   (amd64 and aarch64 under one name)
+# Home Assistant downloads the tag that matches the add-on's version. The image holds what the Dockerfile copies
+# (app/, requirements.txt and licenses/) plus public packages. Accounts and settings never go into it.
+#
+# - `edge`: each new version is published once. A push that doesn't change the version publishes nothing.
+# - `main`: the release's image normally exists already, from the release PR into `edge`. It is built here only if
+#   it is missing or the code on `main` is different.
+# This doesn't make a release, a tag or a draft: that is release.yml.
+
+on:
+  push:
+    branches: [main, edge]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  addon:
+    uses: ./.github/workflows/addon.yml
+
+  image:
+    name: Publish image
+    needs: [tests, addon]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/edge'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # to compare with the commit an existing image was built from
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Is there anything to publish?
+        id: want
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: bash .github/scripts/image_wanted.sh "ghcr.io/${OWNER,,}/vicohome-mqtt-bridge" "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+
+      # Both are pushed without a tag; the tag appears only once both are up. The layers come from the cache of
+      # the add-on job above, so these are the ones it tested.
+      - name: Build for amd64
+        id: amd64
+        if: steps.want.outputs.publish == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ./vicohome_mqtt
+          platforms: linux/amd64
+          provenance: false
+          outputs: type=image,name=${{ steps.want.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=amd64
+          labels: |
+            io.hass.type=addon
+            io.hass.arch=amd64
+            io.hass.version=${{ steps.want.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.want.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Build for aarch64
+        id: aarch64
+        if: steps.want.outputs.publish == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ./vicohome_mqtt
+          platforms: linux/arm64
+          provenance: false
+          outputs: type=image,name=${{ steps.want.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=aarch64
+          labels: |
+            io.hass.type=addon
+            io.hass.arch=aarch64
+            io.hass.version=${{ steps.want.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.want.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Tag both as one image
+        if: steps.want.outputs.publish == 'true'
+        env:
+          IMAGE: ${{ steps.want.outputs.image }}
+          VERSION: ${{ steps.want.outputs.version }}
+          AMD64: ${{ steps.amd64.outputs.digest }}
+          AARCH64: ${{ steps.aarch64.outputs.digest }}
+        run: docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE@$AMD64" "$IMAGE@$AARCH64"
+
+      - name: Download it the way Home Assistant does, without signing in
+        env:
+          IMAGE: ${{ steps.want.outputs.image }}
+          VERSION: ${{ steps.want.outputs.version }}
+        run: |
+          docker logout ghcr.io
+          if ! docker pull -q --platform linux/amd64 "$IMAGE:$VERSION"; then
+            echo "::error::$IMAGE:$VERSION can't be downloaded without signing in. If the package is private, make it public in its settings on GitHub, then re-run this job."
+            exit 1
+          fi
+          docker run --rm --entrypoint python3 "$IMAGE:$VERSION" \
+            -c "import sys, bridge; print(bridge.VERSION); sys.exit(bridge.VERSION != sys.argv[1])" "$VERSION"
