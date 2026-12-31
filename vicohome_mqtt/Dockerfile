@@ -10,5 +10,7 @@ WORKDIR /app
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY app/ /app/
+# Licences, where to get the source code, and the written offer for it. Must stay in the image.
+COPY licenses/ /usr/share/doc/vicohome-mqtt-bridge/
 
 CMD ["python3", "-u", "/app/bridge.py"]
