@@ -3,7 +3,7 @@ name: Publish
 # Builds the ready-made add-on image for the version in vicohome_mqtt/config.yaml, once every check has passed:
 #   ghcr.io/<owner>/vicohome-mqtt-bridge:<version>   (amd64 and aarch64 under one name)
 # Home Assistant downloads the tag that matches the add-on's version. The image holds what the Dockerfile copies
-# (app/ and requirements.txt) plus public packages. Accounts and settings never go into it.
+# (app/, requirements.txt and licenses/) plus public packages. Accounts and settings never go into it.
 #
 # - `edge`: each new version is published once. A push that doesn't change the version publishes nothing.
 # - `main`: the release's image normally exists already, from the release PR into `edge`. It is built here only if

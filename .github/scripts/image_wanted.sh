@@ -19,7 +19,8 @@ if found=$(docker buildx imagetools inspect "$image:$version" \
              --format '{{ index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.revision" }}' 2>"$err"); then
   publish=false
   if [ "$branch" = main ] && ! { git cat-file -e "$found^{commit}" 2>/dev/null &&
-       git diff --quiet "$found" HEAD -- vicohome_mqtt/app vicohome_mqtt/Dockerfile vicohome_mqtt/requirements.txt; }; then
+       git diff --quiet "$found" HEAD -- vicohome_mqtt/app vicohome_mqtt/licenses \
+         vicohome_mqtt/Dockerfile vicohome_mqtt/requirements.txt; }; then
     publish=true
   fi
   echo "$image:$version exists, built from ${found:-an unknown commit}; publish: $publish" >&2
