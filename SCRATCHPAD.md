@@ -5,6 +5,12 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2026-12-31: Ready-made images for the bridge
+
+**Changed:** all merged into edge, in this order. PR 89: the end-to-end test waits for its MQTT broker. PR 90 (0.5.1-dev.3): the licences of ffmpeg and the other software in the image, with a written offer for the source code. PR 88: one image per add-on version is published, after all checks pass. PR 91 (0.5.1-dev.4): the add-on uses that image instead of building its own.
+**Checked:** all checks pass on edge. The images for 0.5.1-dev.3 and 0.5.1-dev.4 are published for amd64 and aarch64, and the workflow downloaded both without signing in. Not tried yet: an update on Home Assistant.
+**Next:** update the edge add-on and watch it for a day before any release.
+
 ## 2026-12-28: Visits that reach the cloud late
 
 **Changed:** `dev/late-visits`, 0.5.1-dev.2. Every 15 minutes the bridge asks the cloud for the last 24 hours instead of 30 minutes. The 30 minutes was a default from the first version, not a measured number. Late visits don't trigger motion or replace the newest snapshot, and a new `late` list hands them to the station.
