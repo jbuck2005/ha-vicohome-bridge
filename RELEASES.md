@@ -11,6 +11,9 @@ How versions move (since 0.4.1):
   offers an update after each merge, so new work can be tried before it is released.
 - A release promotes `edge` into `main`: the version loses its `-dev.N` suffix and the changelog's pending notes
   are renamed to the version. The add-on store (and HA's update button) then offers the new release.
+- Every new version on `edge` or `main` is also published as a ready-made image,
+  `ghcr.io/jbuck2005/vicohome-mqtt-bridge:<version>`, once all checks pass (`.github/workflows/publish.yml`). It holds
+  the code in this repository and public packages, never an account or a setting. An image is not a release.
 - Merging the release into `main` drafts a GitHub Release for `v<version>` with that version's changelog notes
   (`.github/workflows/release.yml`). Nothing is published automatically: the maintainer reviews the draft and
   presses **Publish**, which creates the tag.

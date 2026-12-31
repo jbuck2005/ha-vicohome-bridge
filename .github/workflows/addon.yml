@@ -1,9 +1,8 @@
 name: Add-on
 
 on:
-  push:
-    branches: [main, edge]
   pull_request:
+  workflow_call:  # publish.yml runs this on every push to main and edge
   workflow_dispatch:
 
 permissions:
