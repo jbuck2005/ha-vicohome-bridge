@@ -146,9 +146,14 @@ def main():
     got = []
     sub = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     sub.on_message = lambda c, u, m: got.append((m.topic, m.retain, m.payload))
+    # Subscribe on every connect: a broker that is still starting can drop the first connection, and paho
+    # reconnects by itself but doesn't subscribe again.
+    ready = threading.Event()
+    sub.on_connect = lambda c, u, f, rc, p: rc.is_failure or c.subscribe("#")
+    sub.on_subscribe = lambda *a: ready.set()
     sub.connect(host, 1883)
-    sub.subscribe("#")
     sub.loop_start()
+    assert ready.wait(30), f"no MQTT broker answered at {host}"
 
     os.makedirs("/data", exist_ok=True)
     for f in ("/data/state.json", "/data/token.json"):
