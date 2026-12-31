@@ -47,7 +47,8 @@ before that, add the repository with `#edge` on the end:
 [![Open your Home Assistant instance and show the add add-on repository dialog with the edge branch pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjbuck2005%2Fha-vicohome-bridge%23edge)
 
 Home Assistant shows it as a second **Vicohome MQTT Bridge** with a version like `0.4.2-dev.2`,
-and offers an update after each merge. It is a separate add-on with its own options and state:
+and offers an update after each merge. The update can fail for the first few minutes, until its image is published:
+try again a little later. It is a separate add-on with its own options and state:
 copy the options over, type your passwords again (`saved by the bridge` only works in the add-on that saved it),
 and stop the other one first (only one bridge per account).
 It publishes the same MQTT topics and entities, so dashboards and automations keep working.
@@ -63,8 +64,8 @@ camera on your LAN, through the add-on network's NAT.
 What was looked at to get there (November 2026):
 
 - **Signed images.** Signing no longer counts. The Supervisor dropped its Codenotary check in 2025.11 and gives
-  no add-on a signing point today, cosign included. Prebuilt images would still make installs faster, but
-  they wouldn't change the rating.
+  no add-on a signing point today, cosign included. The add-on is downloaded as a ready-made
+  image, which doesn't change the rating.
 - **No host networking.** This was the step that mattered. SD clips first seemed to need the host network, but
   the failures had other causes: the camera only answers the download address in its own card listing (fixed in
   0.4.3-dev.7), and a "peer left" message, sent when the phone app is signed out as our session joins, was taken
