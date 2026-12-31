@@ -85,7 +85,8 @@ for Birdnee feeder cameras such as the CG625-BD2.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+The bridge's code is MIT, see [LICENSE](LICENSE). The add-on image also contains ffmpeg and other software under the
+GPL and other licences. [What is in it, where to get the source code, and the offer for it](vicohome_mqtt/licenses/README.md).
 
 ## Credits
 

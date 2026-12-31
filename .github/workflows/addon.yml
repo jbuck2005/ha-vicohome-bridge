@@ -51,6 +51,16 @@ jobs:
             -c "import paho.mqtt, requests; import vicohome, clips, tracker; print('ok')"
           docker run --rm --platform ${{ matrix.platform }} --entrypoint ffmpeg vicohome_mqtt:ci-${{ matrix.arch }} -version
           docker run --rm --platform ${{ matrix.platform }} --entrypoint ffprobe vicohome_mqtt:ci-${{ matrix.arch }} -version
+      - name: Licences are in the image
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} --entrypoint sh vicohome_mqtt:ci-${{ matrix.arch }} -ec '
+            test -s /usr/share/doc/vicohome-mqtt-bridge/README.md
+            test -s /usr/share/doc/vicohome-mqtt-bridge/source/bwlame-4.1.0.tar.gz
+            test -s /usr/share/common-licenses/GPL-2
+            test -s /usr/share/common-licenses/GPL-3
+            missing=$(dpkg-query -W -f "\${Package}\n" | while read -r p; do
+              [ -s "/usr/share/doc/$p/copyright" ] || echo "$p"; done)
+            [ -z "$missing" ] || { echo "No copyright file for: $missing"; exit 1; }'
 
   apparmor:
     name: AppArmor profile (end-to-end, enforced)

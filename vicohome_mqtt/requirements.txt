@@ -6,4 +6,6 @@ tzdata==2026.6
 aiortc==1.17.1
 # Pinned: sdfetch patches aioice internals (consent checks, STUN counters). Move only after a day on the camera.
 aioice==0.15.1
+# Comes with its own ffmpeg. A new version needs the versions and source links in licenses/README.md checked.
+av==19.1.0
 websockets==17.4
