@@ -10,6 +10,8 @@
 - The snapshot stays the newest visit's: an older visit that arrives later no longer replaces it.
 - `sensor.<cam>_visits_today` has a new attribute `late`: visits that turned up too late to be among the last 10 in
   `recent`, for as long as another program needs to pick them up (ten minutes with a clip, an hour without).
+- Home Assistant downloads the add-on ready-made from GitHub's container registry instead of building it on your
+  machine. Settings and saved clips stay as they are, and the security rating is the same.
 - The add-on image now carries the licences of the software in it, such as ffmpeg, and says where to get the source
   code. The bridge itself works as before.
 - Docs and example dashboard: removed the last mentions of the Last bird sensor's old `video_url` attribute. The

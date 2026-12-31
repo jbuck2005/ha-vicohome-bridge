@@ -35,7 +35,7 @@ from night import Night
 from tracker import MAX_WINDOW_S, OVERLAP_S, Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.5.1-dev.3"
+VERSION = "0.5.1-dev.4"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"

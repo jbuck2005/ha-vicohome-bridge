@@ -23,3 +23,11 @@ def test_changelog_has_current_version():
 def test_version_is_a_release_or_an_edge_build():
     config = re.search(r'^version:\s*"([^"]+)"', (ADDON / "config.yaml").read_text(), re.M).group(1)
     assert re.fullmatch(r"\d+\.\d+\.\d+(-dev\.\d+)?", config), config
+
+
+def test_image_is_the_one_the_publish_workflow_pushes():
+    # Home Assistant pulls <image>:<version>, so a renamed package would leave every install without an image.
+    image = re.search(r'^image:\s*"([^"]+)"', (ADDON / "config.yaml").read_text(), re.M).group(1)
+    workflow = (ADDON.parent / ".github" / "workflows" / "publish.yml").read_text()
+    assert f'ghcr.io/${{OWNER,,}}/{image.rsplit("/", 1)[1]}"' in workflow
+    assert image == image.lower()

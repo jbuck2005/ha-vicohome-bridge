@@ -59,6 +59,9 @@ edge add-on wouldn't offer the update. So:
    edge build, for example `0.4.2-dev.1` to `0.4.2-dev.2`, or `0.4.1` to `0.4.2-dev.1` just after a release.
 2. Add a line under `## Unreleased` in `vicohome_mqtt/CHANGELOG.md`.
 
+To try your change in Home Assistant, remove the `image:` line from your copy of `config.yaml`. With it, Home
+Assistant downloads the published image instead of building your code. Don't commit that.
+
 If another pull request lands first, the maintainer may adjust the number when merging.
 
 ## Pull requests
