@@ -5,6 +5,12 @@ between sessions. It is never merged into `main` or `edge`.
 
 ---
 
+## 2027-01-01: Keep the longer of two clips
+
+**Changed:** merged into edge as PR 93, 0.5.1-dev.5. The SD card clip used to replace the cloud clip every time, even when it was shorter. Now the longer one is kept. I also improved the matching, which could take the card recording from just before the visit. It now allows for card stamps up to 8 seconds late. With later ones the wrong recording can still be taken.
+**Checked:** In testing, the short card clips were the same footage with the end missing, because the camera closed the file early. Nothing was lost in the transfer. 237 tests and the end-to-end run pass. Not seen on a real camera yet.
+**Next:** update the edge add-on, then watch the log for "keeps its N s clip".
+
 ## 2026-12-31: Ready-made images for the bridge
 
 **Changed:** all merged into edge, in this order. PR 89: the end-to-end test waits for its MQTT broker. PR 90 (0.5.1-dev.3): the licences of ffmpeg and the other software in the image, with a written offer for the source code. PR 88: one image per add-on version is published, after all checks pass. PR 91 (0.5.1-dev.4): the add-on uses that image instead of building its own.
