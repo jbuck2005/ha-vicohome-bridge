@@ -35,7 +35,7 @@ from night import Night
 from tracker import MAX_WINDOW_S, OVERLAP_S, Tracker
 from vicohome import AuthError, Device, Event, VicohomeClient, VicohomeError
 
-VERSION = "0.5.1-dev.4"
+VERSION = "0.5.1-dev.5"
 LOG = logging.getLogger("vicohome")
 OPTIONS_FILE = "/data/options.json"
 STATE_FILE = "/data/state.json"
@@ -68,6 +68,7 @@ GONE_AFTER_POLLS = 3   # device lists in a row without a camera before it is sho
 # briefly signs the phone app out, so it is capped per cycle and tried a limited number of times.
 SD_MAX_PER_CYCLE = 6
 SD_MAX_TRIES = 2
+LONGER_BY_S = 0.5          # the card's clip replaces a saved one only when it is longer by more than this
 # How often the camera may be woken to pull clips from its SD card (hours). The default, 1, matches the
 # hourly clip repair. Higher means fewer camera wakes and longer battery life, at the cost of a longer wait
 # before an incomplete (cloud_first) or SD-sourced (sd_only) clip appears. cloud_only never wakes the camera.
@@ -634,7 +635,7 @@ class Bridge:
 
         With clip_source cloud_first this backfills only the visits the cloud left incomplete
         (receivedAllSlice false) whose clip is shorter than the cloud's; with sd_only the card is the
-        source and every kept visit without a clip is fetched. Each run wakes the battery camera once and
+        source and every kept visit is fetched once. A longer clip already saved is kept (_save_sd_clips). Each run wakes the battery camera once and
         briefly signs the phone app out (one live session per camera), so wakes are spaced by sd_fetch_hours
         and capped per cycle. At night nothing is fetched (sd_night_pause); the visits wait for the first run of
         the morning. cloud_only never touches the card.
@@ -648,6 +649,8 @@ class Bridge:
             serial, trace_id = rec["serial"], rec["trace_id"]
             if int(rec.get("sd_tries") or 0) >= SD_MAX_TRIES or self.clips.busy(trace_id):
                 continue
+            if rec.get("sd_seconds") and self.clips.path_for(trace_id).exists():
+                continue  # the card's clip was fetched before and the longer of the two was kept
             if mode == "sd_only":
                 if rec.get("clip_src") != "cloud" and self.clips.path_for(trace_id).exists():
                     continue  # already have this visit's clip from the card (a cloud stand-in is replaced)
@@ -749,7 +752,8 @@ class Bridge:
                                      "days": [{"date": k, **v} for k, v in sorted(days.items())[-SD_STATS_DAYS:]]})
 
     def _save_sd_clips(self, serial: str, got: dict) -> int:
-        """Save clips fetched from the card over the existing ones; returns how many were saved."""
+        """Save clips fetched from the card, unless the clip already there is as long: the longer of the two is kept.
+        Returns how many were readable."""
         saved = 0
         for trace_id, data in got.items():
             path = self.clips.path_for(trace_id)
@@ -758,7 +762,9 @@ class Bridge:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp.write_bytes(data)
                 secs = mp4_seconds(tmp)
-                if secs:
+                have = mp4_seconds(path) if secs else None     # None when there is no clip yet, or not a readable one
+                keep = have is not None and secs <= have + LONGER_BY_S
+                if secs and not keep:
                     tmp.replace(path)
             except OSError as err:   # a full disk: skip this clip, keep the rest of the poll going
                 LOG.warning("SD backfill: could not save %s: %s", trace_id, err)
@@ -767,14 +773,20 @@ class Bridge:
                 tmp.unlink(missing_ok=True)
             if not secs:
                 continue
+            saved += 1
+            self.tracker.set_field(serial, trace_id, "sd_seconds", secs)   # so it isn't fetched again
+            if keep:
+                LOG.info("SD backfill: %s keeps its %.1f s clip; the card's is %.1f s", trace_id, have, secs)
+                self.tracker.set_field(serial, trace_id, "clip_seconds", have)
+                self.tracker.set_field(serial, trace_id, "clip_url", self.clips.url_for(trace_id))
+                continue
             for jobs in (getattr(self.clips, "pending", None), getattr(self.clips, "rechecks", None)):
                 if jobs is not None:
-                    jobs.pop(trace_id, None)   # the card's clip is whole: no cloud job may overwrite it
+                    jobs.pop(trace_id, None)   # those jobs measured the clip that was just replaced
             self.tracker.set_field(serial, trace_id, "clip_seconds", secs)
             self.tracker.set_field(serial, trace_id, "clip_url", self.clips.url_for(trace_id))
             self.tracker.set_field(serial, trace_id, "clip_src", "sd")
             LOG.info("SD backfill: %s now %.1f s from the card", trace_id, secs)
-            saved += 1
         return saved
 
     def _on_sd_test(self, client, userdata, msg) -> None:
@@ -921,8 +933,12 @@ class Bridge:
                 urls = {e.trace_id: e.video_url for e in events}
                 visits = [(r["trace_id"], urls.get(r["trace_id"], ""))
                           for r in self.kept_visits(now)
-                          if r["timestamp"] >= start and r.get("clip_src") != "sd"]   # card clips are whole
+                          if r["timestamp"] >= start]   # card clips too: the cloud's can be longer
                 counts = self.clips.refetch(visits)
+                serials = {r["trace_id"]: r["serial"] for r in self.kept_visits(now)}
+                for trace_id, seconds in self.clips.remade.items():
+                    self.tracker.set_field(serials[trace_id], trace_id, "clip_seconds", seconds)
+                    self.tracker.set_field(serials[trace_id], trace_id, "clip_src", "cloud")
                 self.last_refetch = {"time": datetime.fromtimestamp(now, self.tz).isoformat(timespec="seconds"),
                                      "hours": hours, **counts}
                 self.publish_clip_storage()

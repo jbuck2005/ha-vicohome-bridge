@@ -18,6 +18,8 @@ def test_refetch_hours_from_payload():
 
 import types  # noqa: E402
 
+import pytest  # noqa: E402
+
 import sdfetch  # noqa: E402
 
 
@@ -561,3 +563,70 @@ def test_ffmpeg_runs_without_the_supervisor_token(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (seen.update(kw), types.SimpleNamespace(returncode=1, stdout=b""))[1])
     assert bridge.jpeg_frame(tmp_path / "x.mp4") is None
     assert "SUPERVISOR_TOKEN" not in seen["env"] and seen["env"]["PATH"]
+
+
+def _mp4(seconds):
+    """The smallest file mp4_seconds can read: a movie header with this length."""
+    import struct
+    mvhd = struct.pack(">IIIII", 0, 0, 0, 1000, int(seconds * 1000)) + bytes(80)
+    box = struct.pack(">I4s", 8 + len(mvhd), b"mvhd") + mvhd
+    return struct.pack(">I4s", 8 + len(box), b"moov") + box
+
+
+@pytest.mark.parametrize("have,card,kept,src", [
+    (14.3, 10.0, 14.3, "cloud"),      # the cloud's clip is longer: it stays
+    (10.0, 14.3, 14.3, "sd"),         # the card's is longer: it replaces the cloud's
+    (10.0, 10.3, 10.0, "cloud"),      # as good as equal: the cloud's stays
+    (None, 10.0, 10.0, "sd"),         # no clip yet
+])
+def test_the_longer_of_cloud_and_card_clip_is_kept(tmp_path, monkeypatch, have, card, kept, src):
+    rec = {"serial": "cam", "trace_id": "v1", "timestamp": 0, "clip_src": "cloud"}
+    b = _fake_bridge("sd_only", 1)
+    b.clips.path_for = lambda t: tmp_path / (t + ".mp4")
+    b.clips.pending, b.clips.rechecks = {}, {"v1": {"size": (1, have)}}
+    b.tracker.set_field = lambda s, t, k, v: rec.__setitem__(k, v)
+    if have:
+        (tmp_path / "v1.mp4").write_bytes(_mp4(have))
+    assert bridge.Bridge._save_sd_clips(b, "cam", {"v1": _mp4(card)}) == 1
+    assert bridge.mp4_seconds(tmp_path / "v1.mp4") == kept == rec["clip_seconds"]
+    assert rec["clip_src"] == src and rec["clip_url"] == "/local/vicohome/v1.mp4"
+    assert ("v1" in b.clips.rechecks) == (src == "cloud")     # a kept cloud clip may still grow
+    assert not list(tmp_path.glob("*.sdpart"))
+
+    calls = []                                                # and the camera isn't woken for it again
+    monkeypatch.setattr(sdfetch, "fetch_sd_clips", lambda *a, **k: (calls.append(1), {})[1])
+    bridge.Bridge.sd_backfill(b, 1000.0, [rec], {})
+    assert calls == []
+    (tmp_path / "v1.mp4").unlink()                            # unless the file is gone
+    bridge.Bridge.sd_backfill(b, 1000.0, [rec], {})
+    assert calls == [1]
+
+
+def test_an_unreadable_card_clip_replaces_nothing(tmp_path):
+    fields = {}
+    b = _fake_bridge("sd_only", 1)
+    b.clips.path_for = lambda t: tmp_path / (t + ".mp4")
+    b.tracker.set_field = lambda s, t, k, v: fields.__setitem__(k, v)
+    (tmp_path / "v1.mp4").write_bytes(_mp4(5))
+    assert bridge.Bridge._save_sd_clips(b, "cam", {"v1": b"not an mp4"}) == 0
+    assert bridge.mp4_seconds(tmp_path / "v1.mp4") == 5 and fields == {}
+
+
+def test_refetch_looks_at_card_clips_too(tmp_path):
+    import threading
+    now = bridge.time.time()
+    recs = [{"serial": "cam", "trace_id": "v1", "timestamp": now - 600, "clip_src": "sd", "clip_seconds": 10.0},
+            {"serial": "cam", "trace_id": "v2", "timestamp": now - 700, "clip_src": "sd", "clip_seconds": 20.0}]
+    asked = []
+    b = _fake_bridge("sd_only", 1)
+    b.lock, b.refetching, b.tz = threading.Lock(), True, None
+    b.api.events = lambda start, stop: [types.SimpleNamespace(trace_id="v1", video_url="https://v/1")]
+    b.kept_visits = lambda now: recs
+    b.tracker = types.SimpleNamespace(refresh=lambda ev: None, set_field=lambda s, t, k, v: next(
+        r for r in recs if r["trace_id"] == t).__setitem__(k, v))
+    b.clips.remade = {"v1": 14.3}
+    b.clips.refetch = lambda visits: (asked.extend(visits), {"remade": 1})[1]
+    assert bridge.Bridge.refetch_clips(b, 2) == {"remade": 1}
+    assert asked == [("v1", "https://v/1"), ("v2", "")]
+    assert (recs[0]["clip_src"], recs[0]["clip_seconds"]) == ("cloud", 14.3)
+    assert (recs[1]["clip_src"], recs[1]["clip_seconds"]) == ("sd", 20.0)

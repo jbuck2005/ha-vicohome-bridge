@@ -24,6 +24,15 @@ def test_match_picks_the_covering_segment():
     assert _match(seg, 1799980000) is None
 
 
+def test_match_never_takes_the_recording_before_the_visit():
+    before = {"name": "before.mp4", "period": 20, "timestamp": 1800000000}
+    for late in range(0, 9):                      # the card's stamps run a few seconds late
+        own = {"name": "own.mp4", "period": 10, "timestamp": 1800000020 + late}
+        assert _match([before, own], 1800000020)["name"] == "own.mp4"
+    assert _match([before], 1800000020) is None   # its own isn't on the card: keep the cloud clip
+    assert _match([before], 1800000010)["name"] == "before.mp4"    # a visit inside a longer recording
+
+
 def test_one_recording_goes_to_one_visit():
     # one 120 s recording on the card, and two visits 99 s apart inside it
     seg = [{"name": "long.mp4", "period": 120, "timestamp": 1794517000},
