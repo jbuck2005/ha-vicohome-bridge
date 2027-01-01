@@ -162,6 +162,7 @@ class ClipMaker:
         # Clips already saved that may still grow: trace_id -> {serial, video_url, period, size, saved, checks, due}
         self.rechecks: dict[str, dict] = {}
         self.failed: set[str] = set()  # gave up; not retried until the add-on restarts
+        self.remade: dict[str, float] = {}  # trace_id -> seconds of the files the last refetch() made again
         self.saved: dict[str, tuple[str, float]] = {}  # trace_id -> (serial, seconds) of files written; the bridge empties it
 
     def url_for(self, trace_id: str) -> str:
@@ -309,6 +310,7 @@ class ClipMaker:
         cloud no longer lists it. Only clips already on disk are looked at, so the clip limit holds.
         """
         counts = {"checked": 0, "remade": 0, "unchanged": 0, "gone": 0, "failed": 0}
+        self.remade = {}
         for trace_id, video_url in visits:
             if not TRACE_RE.fullmatch(trace_id) or not (self.folder / clip_name(trace_id)).exists():
                 continue
@@ -325,6 +327,7 @@ class ClipMaker:
                 counts["failed"] += 1
                 continue
             counts["remade"] += 1
+            self.remade[trace_id] = size[1]
             if trace_id in self.rechecks:
                 self.rechecks[trace_id]["size"] = size
         LOG.info("Re-fetched clips: checked %d, re-made %d, unchanged %d, gone from the cloud %d%s",

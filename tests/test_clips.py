@@ -273,6 +273,7 @@ def test_refetch_remakes_only_clips_the_cloud_has_more_of(tmp_path):
                             ("../bad", "https://v/short")])
     assert counts == {"checked": 4, "remade": 2, "unchanged": 1, "gone": 1, "failed": 0}
     assert fc.saved == [("short001", (3, 6.0)), ("noprobe1", (1, 2.0))]
+    assert fc.cm.remade == {"short001": 6.0, "noprobe1": 2.0}
     assert not (tmp_path / "nofile01.mp4").exists()
 
 

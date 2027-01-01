@@ -73,7 +73,7 @@ any dashboard or automation that uses the old ids.
 | `retention_days` | 30 | Delete saved snapshots older than this (0 = keep forever). |
 | `motion_seconds` | 60 | How long the motion sensor stays on. |
 | `save_clips` | true | Turn each visit's clip into an MP4 in `/config/www/<clip_folder>/`, linked as `clip_url` (`/local/...`). |
-| `clip_source` | cloud_first | `cloud_first`: cloud, falling back to the SD card when a cloud clip is incomplete. `sd_only`: from the SD card, with the cloud clip as a stand-in until the card's clip arrives. `cloud_only`: never use the card. |
+| `clip_source` | cloud_first | `cloud_first`: cloud, falling back to the SD card when a cloud clip is incomplete. `sd_only`: from the SD card, with the cloud clip as a stand-in until the card's clip arrives; the longer of the two is kept. `cloud_only`: never use the card. |
 | `sd_fetch_hours` | 1 | How often the camera may be woken to pull SD clips (1-24 h). Higher = fewer wakes, longer battery life, later SD clips. No effect with `cloud_only`. |
 | `sd_night_pause` | on | Don't wake the camera for its SD card at night. See Nights. |
 | `latitude`, `longitude` | (none) | Optional: the camera's rough location, for a night pause that fits it. Never sent anywhere. See Nights. |
@@ -202,12 +202,13 @@ recording on their microSD card. The bridge can read that card over a WebRTC dat
 network (the same path the app uses). `clip_source` chooses how it is used:
 
 - **`cloud_first`** (default): clips come from the cloud; when the cloud marks a visit incomplete and the camera
-  has a card, the bridge pulls the full recording from the card and replaces the short clip.
+  has a card, the bridge pulls the recording from the card and keeps the longer of the two.
 - **`sd_only`**: every visit's clip is taken from the card. The cloud clip is saved straight away as a stand-in,
-  and the card's full recording replaces it after the next SD fetch window. Named birds are fetched first, then
-  the newest visits (at most 6 per wake), so on a busy day some visits keep their cloud clip. If the card
-  link fails, the visit keeps its cloud clip. A camera without a card gets all its clips from the cloud, and
-  short or missing ones are looked for there again every hour.
+  and the card's recording replaces it after the next SD fetch window when it is longer. Some cameras end the
+  card's recording sooner than the cloud's. Named birds are fetched first, then the newest visits (at most 6 per
+  wake), so on a busy day some visits keep their cloud clip. If the card link fails, the visit keeps its cloud
+  clip. A camera without a card gets all its clips from the cloud, and short or missing ones are looked for there
+  again every hour.
 - **`cloud_only`**: the card is never touched.
 
 **Battery note.** Every SD fetch *wakes the camera* (and briefly signs the phone app out — a camera serves one

@@ -1110,9 +1110,18 @@ def _http_code(d) -> int:
         return 0
 
 
+STAMP_EARLY_S, STAMP_LATE_S = 2, 8    # how far a card recording's stamp may be before or after its visit's time
+
+
 def _match(seg: list[dict], vts: float) -> dict | None:
-    cover = [s for s in seg if s.get("timestamp") and s["timestamp"] - 5 <= vts <= s["timestamp"] + (s["period"] or 20) + 2]
-    pool = cover or [s for s in seg if s.get("timestamp") and abs(s["timestamp"] - vts) <= 30]
+    """The card recording of a visit: the one stamped closest to the visit's start, else one the visit falls inside.
+
+    The card stamps a recording up to STAMP_LATE_S after the visit's own time, so the footage also ends that much
+    before the stamp plus its length. A recording that had ended by the visit's start is the one before it, so a
+    visit with no recording of its own gets None (and keeps its cloud clip) rather than that one."""
+    seg = [s for s in seg if s.get("timestamp")]
+    pool = ([s for s in seg if -STAMP_EARLY_S <= s["timestamp"] - vts <= STAMP_LATE_S]
+            or [s for s in seg if s["timestamp"] < vts < s["timestamp"] + (s["period"] or 20) - STAMP_LATE_S])
     return min(pool, key=lambda s: abs(s["timestamp"] - vts)) if pool else None
 
 

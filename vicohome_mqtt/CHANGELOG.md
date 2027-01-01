@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- When a visit has both a cloud clip and one from the camera's SD card, the longer one is kept. Until now the card's
+  clip always replaced the cloud's, even when it was shorter: some cameras end the card's recording sooner. When both
+  are about equally long the cloud's stays. Each card clip is also fetched only once.
+- A visit is much less likely to get the SD card recording made just before it. The card can stamp a recording several
+  seconds after the visit's time, and then the previous recording could be taken instead. Stamps up to 8 seconds late
+  are now allowed for; with later ones it can still happen. This is tested with made-up visits, not yet on a real
+  camera. A visit whose own recording isn't found on the card keeps its cloud clip.
+- "Re-fetch clips" now also looks at clips that came from the SD card, and replaces one when the cloud's is longer.
 - Visits that reach the cloud late are found up to 24 hours after they happened, for example when a camera was offline
   and uploads them afterwards. Until now a visit listed more than 30 minutes late was missed. Every 15 minutes, and at
   the start, one poll asks the cloud for the whole last day; the others still ask for the last half hour. This never
